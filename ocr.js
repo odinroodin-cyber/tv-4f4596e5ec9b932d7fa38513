@@ -10,7 +10,7 @@
   var PDF_WORKER = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
   var KEYWORDS = /門牌|平方公|主要用途|主要建材|建築完成|權利範圍|層次|層數|謄本|共有部分|主建物/;
   var MAX_PAGES = 8;
-  var PDF_DPI = 300;
+  var PDF_DPI = 220;
   var PDF_BASE_DPI = 72;
   var MAX_EDGE = 3400;
   var worker = null;
@@ -126,17 +126,12 @@
       g = d[i + 1];
       b = d[i + 2];
       y = (r * 77 + g * 150 + b * 29) >> 8;
-      red = (r > g + 8 && r > b + 8 && y > 80) || (r > 90 && r > g + 28 && r > b + 28);
-      if (red && y > 40) {
+      red = r > g + 12 && r > b + 12;
+      if (red && y > 155) {
         d[i] = d[i + 1] = d[i + 2] = 255;
         continue;
       }
-      if (grayscaleOnly) {
-        d[i] = d[i + 1] = d[i + 2] = y;
-        continue;
-      }
-      v = y < 145 ? 0 : 255;
-      d[i] = d[i + 1] = d[i + 2] = v;
+      d[i] = d[i + 1] = d[i + 2] = y;
     }
     ctx.putImageData(img, 0, 0);
     return canvas;
@@ -173,11 +168,156 @@
     canvas.height = 1;
   }
 
+  function lineBands(canvas) {
+    var ctx = canvas.getContext("2d", { willReadFrequently: true });
+    var w = canvas.width;
+    var h = canvas.height;
+    var img = ctx.getImageData(0, 0, w, h);
+    var data = img.data;
+    var rows = [];
+    var y;
+    var x;
+    var dark;
+    var step = 4;
+    for (y = 0; y < h; y++) {
+      dark = 0;
+      for (x = 0; x < w; x += step) {
+        if (data[(y * w + x) * 4] < 128) dark += 1;
+      }
+      rows.push(dark);
+    }
+    var minDark = Math.max(3, Math.round((w / step) * 0.012));
+    var bands = [];
+    var start = -1;
+    var gap = 0;
+    for (y = 0; y < h; y++) {
+      if (rows[y] >= minDark) {
+        if (start < 0) start = y;
+        gap = 0;
+      } else if (start >= 0) {
+        gap += 1;
+        if (gap > 5) {
+          var end = y - gap;
+          if (end - start >= 12 && end - start < 110) bands.push([Math.max(0, start - 2), Math.min(h, end + 3)]);
+          start = -1;
+          gap = 0;
+        }
+      }
+    }
+    if (start >= 0 && h - start >= 12) bands.push([start, h]);
+    return bands;
+  }
+
   function ocrCanvas(canvas, cb, label) {
     return ensureTess(cb).then(function (w) {
       progress(cb, label || "正在辨識文字…", 0);
       return w.recognize(canvas).then(function (res) {
         return (res && res.data && res.data.text) || "";
+      });
+    });
+  }
+
+  function cropRect(canvas, x0, y0, x1, y1) {
+    var x = Math.max(0, Math.round(x0));
+    var y = Math.max(0, Math.round(y0));
+    var w = Math.max(1, Math.min(canvas.width - x, Math.round(x1 - x0)));
+    var h = Math.max(1, Math.min(canvas.height - y, Math.round(y1 - y0)));
+    var out = document.createElement("canvas");
+    out.width = w;
+    out.height = h;
+    var ctx = out.getContext("2d", { willReadFrequently: true });
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(canvas, x, y, w, h, 0, 0, w, h);
+    return out;
+  }
+
+  function ocrTitleBand(canvas, cb) {
+    var y0 = Math.round(canvas.height * 0.05);
+    var y1 = Math.round(canvas.height * 0.16);
+    var band = cropBand(canvas, y0, y1);
+    var big = upscale(band, 2);
+    releaseCanvas(band);
+    return ocrCanvas(big, cb, "正在辨識標題…").then(function (text) {
+      releaseCanvas(big);
+      return text || "";
+    });
+  }
+
+  function ocrPage(canvas, cb, label) {
+    return ensureTess(cb).then(function (w) {
+      progress(cb, label || "正在辨識文字…", 0);
+      return w.setParameters({ tessedit_pageseg_mode: "6", tessedit_char_whitelist: "" }).then(function () {
+        return w.recognize(canvas).then(function (res) {
+          var data = (res && res.data) || {};
+          return { text: data.text || "", words: data.words || [] };
+        });
+      });
+    });
+  }
+
+  function refineFields(canvas, words, cb) {
+    var jobs = [];
+    var i;
+    for (i = 0; i < words.length && jobs.length < 5; i++) {
+      var word = words[i];
+      var t = String(word.text || "").replace(/\s/g, "");
+      if (!word.bbox) continue;
+      if (t.indexOf("面積") >= 0 || t.indexOf("權利") >= 0 || t.indexOf("地號") >= 0 || t.indexOf("建號") >= 0) jobs.push(word.bbox);
+    }
+    if (!jobs.length) return Promise.resolve("");
+    return ensureTess(cb).then(function (w) {
+      return w.setParameters({
+        tessedit_pageseg_mode: "7",
+        tessedit_char_whitelist: "0123456789分之平方公尺.",
+      }).then(function () {
+        var bits = [];
+        var seq = Promise.resolve();
+        jobs.forEach(function (b) {
+          seq = seq.then(function () {
+            var slice = cropRect(canvas, b.x0 - 6, b.y0 - 8, b.x1 + 420, b.y1 + 12);
+            var big = upscale(slice, 2);
+            releaseCanvas(slice);
+            progress(cb, "正在核對數字…", 0);
+            return w.recognize(big).then(function (res) {
+              releaseCanvas(big);
+              var text = res && res.data && res.data.text;
+              if (text && String(text).trim()) bits.push(String(text).trim());
+            });
+          });
+        });
+        return seq.then(function () {
+          return w.setParameters({ tessedit_pageseg_mode: "6", tessedit_char_whitelist: "" }).then(function () {
+            return bits.join("\n");
+          });
+        });
+      });
+    });
+  }
+
+  function ocrLines(canvas, cb, label) {
+    var bands = lineBands(canvas).filter(function (band) { return band[0] < canvas.height * 0.78; });
+    if (bands.length < 3) return ocrCanvas(canvas, cb, label);
+    return ensureTess(cb).then(function (w) {
+      return w.setParameters({ tessedit_pageseg_mode: "7" }).then(function () {
+        var parts = [];
+        var seq = Promise.resolve();
+        bands.forEach(function (band, idx) {
+          seq = seq.then(function () {
+            var slice = cropBand(canvas, band[0], band[1]);
+            progress(cb, (label || "正在辨識") + "（" + (idx + 1) + "／" + bands.length + "）", idx / bands.length);
+            return w.recognize(slice).then(function (res) {
+              releaseCanvas(slice);
+              var t = res && res.data && res.data.text;
+              if (t && String(t).trim()) parts.push(String(t).trim());
+            });
+          });
+        });
+        return seq.then(function () {
+          return w.setParameters({ tessedit_pageseg_mode: "6" }).then(function () {
+            return parts.join("\n");
+          });
+        });
       });
     });
   }
@@ -254,34 +394,24 @@
           }
           var ocrParts = [];
           var pages = Promise.resolve();
+          function pageEnough(t) {
+            var c = String(t || "").replace(/\s+/g, "");
+            return /地號|建號/.test(c) && /平方公尺|㎡|門牌/.test(c) && /權利範圍/.test(c);
+          }
           function makeOcr(i) {
             return function () {
+              if (i > 1 && pageEnough(ocrParts.join("\n"))) return;
               progress(cb, "文字層不足，改在本機辨識第 " + i + "／" + n + " 頁…", (i - 1) / n);
               return pdf.getPage(i).then(function (page) {
                 return renderPage(page).then(function (canvas) {
-                  var title = "";
-                  var bodyCanvas = canvas;
-                  var titleCanvas = null;
-                  if (i === 1) {
-                    var split = Math.round(canvas.height * 0.24);
-                    var titleColor = cropBand(canvas, 0, split);
-                    suppressStamp(titleColor, true);
-                    titleCanvas = upscale(titleColor, 2);
-                    releaseCanvas(titleColor);
-                    bodyCanvas = cropBand(canvas, split, canvas.height);
-                    suppressStamp(bodyCanvas, false);
-                  } else {
-                    suppressStamp(canvas, false);
-                  }
-                  var seq = titleCanvas
-                    ? ocrCanvas(titleCanvas, cb, "正在辨識第 1 頁標題…").then(function (t) { title = t || ""; })
-                    : Promise.resolve();
-                  return seq.then(function () {
-                    return ocrCanvas(bodyCanvas, cb, "正在辨識第 " + i + "／" + n + " 頁…").then(function (t) {
-                      releaseCanvas(titleCanvas);
-                      if (bodyCanvas !== canvas) releaseCanvas(bodyCanvas);
-                      releaseCanvas(canvas);
-                      ocrParts.push((title ? title + "\n" : "") + (t || ""));
+                  suppressStamp(canvas, true);
+                  var titlePromise = i === 1 ? ocrTitleBand(canvas, cb) : Promise.resolve("");
+                  return titlePromise.then(function (titleText) {
+                    return ocrPage(canvas, cb, "正在辨識第 " + i + "／" + n + " 頁…").then(function (pageResult) {
+                      return refineFields(canvas, pageResult.words, cb).then(function (extra) {
+                        releaseCanvas(canvas);
+                        ocrParts.push([titleText, pageResult.text || "", extra].filter(Boolean).join("\n"));
+                      });
                     });
                   });
                 });

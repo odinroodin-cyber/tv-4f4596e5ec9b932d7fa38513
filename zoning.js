@@ -20,6 +20,7 @@
   function compact(s) {
     return normalize(s)
       .replace(/[\s\u00a0\u200b:：,，。、]+/g, "")
+      .replace(/[*＊]+/g, "")
       .replace(/\.(?![0-9])/g, "");
   }
 
@@ -494,10 +495,15 @@
     if (!lots.length) return null;
     var lot = lots[0];
     var sec = sections.length ? sectionAt(sections, lot.index, null) : { main: null, district: null, sub: null };
-    if (!sec.main) {
+    if (!sec.main || sec.sub == null) {
       var fuzzy = fuzzySectionNear(head, lot.index);
-      if (!fuzzy) return null;
-      sec = fuzzy;
+      if (fuzzy) {
+        if (!sec.main) sec = fuzzy;
+        else if (sec.sub == null && fuzzy.sub) {
+          sec.sub = fuzzy.sub;
+          sec.subExplicit = true;
+        }
+      } else if (!sec.main) return null;
     }
     if (!sec.district) {
       var d;
@@ -517,11 +523,22 @@
     };
   }
 
-  function unstampShare(token) {
-    var m = String(token || "").match(/^1([0-9]+)分之1([0-9]+)$/);
-    if (!m) return null;
-    if (m[1] !== "1000" && m[1] !== "10000" && m[1] !== "100000" && m[1] !== "1000000") return null;
-    return shareInfo(m[1] + "分之" + String(parseInt(m[2], 10)));
+  function canonicalShare(token) {
+    var raw = String(token || "");
+    var info = shareInfo(raw);
+    var m = raw.match(/([0-9]+)分之([0-9]+)/);
+    if (!m) return info;
+    var denoms = ["1000000", "100000", "10000", "1000"];
+    var digits = m[1];
+    var i;
+    if (/^0{3,5}$/.test(digits)) return shareInfo("1" + digits + "分之" + String(parseInt(m[2], 10)));
+    for (i = 0; i < denoms.length; i++) {
+      var den = denoms[i];
+      if (digits.slice(-den.length) !== den) continue;
+      if (digits.length - den.length > 2) continue;
+      return shareInfo(den + "分之" + String(parseInt(m[2], 10)));
+    }
+    return info;
   }
 
   function ownershipShare(raw) {
@@ -537,12 +554,14 @@
       rest = s.slice(start);
     }
     var endPos = labelIndex(rest, "他項權利部");
+    var hist = labelIndex(rest, "歷次取得");
+    if (hist > 0 && (endPos < 0 || hist < endPos)) endPos = hist;
     if (endPos > 0) rest = rest.slice(0, endPos);
     var t = compact(rest);
     var re = /權利範圍(全部|所有權全部|[0-9]+分之[0-9]+|[0-9]+(?:\.[0-9]+)?\/[0-9]+(?:\.[0-9]+)?)/g;
     var m = re.exec(t);
     if (!m) return null;
-    return unstampShare(m[1]) || shareInfo(m[1]);
+    return canonicalShare(m[1]);
   }
 
   function fuzzySectionNear(head, lotIndex) {
@@ -563,12 +582,27 @@
   }
 
   function parseBuildingId(text) {
-    var m = text.match(/建號([0-9]{1,5})-([0-9]{1,3})/);
-    if (m) {
-      var a = padN(m[1], 5);
-      var b = padN(m[2], 3);
-      if (a && b) return { buildNo: a + "-" + b, index: m.index };
+    var candidates = [];
+    var re = /建號([0-9]{1,5})-([0-9]{1,3})/g;
+    var m;
+    while ((m = re.exec(text))) candidates.push({ index: m.index, a: m[1], b: m[2] });
+    re = /([0-9]{3,5})-([0-9]{3})建號/g;
+    while ((m = re.exec(text))) candidates.push({ index: m.index, a: m[1], b: m[2] });
+    candidates.sort(function (x, y) { return x.index - y.index; });
+    var commonAt = text.search(/共有部分/);
+    var i;
+    function pack(item) {
+      var a = padN(item.a, 5);
+      var b = padN(item.b, 3);
+      if (!a || !b) return null;
+      return { buildNo: a + "-" + b, index: item.index };
     }
+    for (i = 0; i < candidates.length; i++) {
+      if (commonAt >= 0 && candidates[i].index > commonAt) continue;
+      var hit = pack(candidates[i]);
+      if (hit) return hit;
+    }
+    if (candidates.length) return pack(candidates[0]);
     m = text.match(/建號([0-9]{8})/);
     if (m) return { buildNo: m[1].slice(0, 5) + "-" + m[1].slice(5), index: m.index };
     return null;
@@ -576,7 +610,9 @@
 
   function sameBuilding(a, b) {
     if (!a || !b || !a.buildNo || !b.buildNo) return false;
-    return a.buildNo === b.buildNo;
+    if (a.buildNo !== b.buildNo) return false;
+    if (a.commonShareText && b.commonShareText && a.commonShareText !== b.commonShareText) return false;
+    return true;
   }
 
   function buildingLabel(b) {
@@ -674,59 +710,10 @@
     return { sum: n ? Math.round(sum * 100) / 100 : null, n: n, missing: missing };
   }
 
-  function lotMother(key) {
-    return String(key || "").split("-")[0];
-  }
-
-  function lotChild(key) {
-    var parts = String(key || "").split("-");
-    return parts.length > 1 ? parts[1] : "";
-  }
-
-  function nearChild(a, b) {
-    if (!a || !b || a.length !== b.length) return false;
-    var diff = 0;
-    var i;
-    for (i = 0; i < a.length; i++) if (a.charAt(i) !== b.charAt(i)) diff += 1;
-    return diff <= 1;
-  }
-
-  function sameReading(a, b) {
-    if (!a || !b) return false;
-    if (parcelId(a) === parcelId(b)) return true;
-    if (!a.main || a.main !== b.main) return false;
-    if (String(a.sub == null ? "" : a.sub) !== String(b.sub == null ? "" : b.sub)) return false;
-    if (a.district && b.district && a.district !== b.district) return false;
-    if (!a.lotKey || lotMother(a.lotKey) !== lotMother(b.lotKey)) return false;
-    if (a.lotKey === b.lotKey) return true;
-    var incomingWeak = b.areaM2 == null || b.sectionUncertain || b.lotUncertain || b.sectionCorrected;
-    var existingWeak = a.areaM2 == null || a.sectionUncertain || a.lotUncertain;
-    if (!incomingWeak && !existingWeak) return false;
-    return nearChild(lotChild(a.lotKey), lotChild(b.lotKey)) || lotChild(a.lotKey) === "0000" || lotChild(b.lotKey) === "0000";
-  }
-
-  function foldParcel(keep, extra) {
-    var before = keep.lotKey;
-    var keepChild = lotChild(keep.lotKey);
-    var extraChild = lotChild(extra.lotKey);
-    if (keep.lotKey !== extra.lotKey) {
-      var preferExtra = (keepChild === "0000" && extraChild !== "0000")
-        || (keep.areaM2 == null && extra.areaM2 != null && extraChild !== "0000")
-        || (keep.lotUncertain && !extra.lotUncertain && extraChild !== "0000");
-      if (preferExtra) keep.lotKey = extra.lotKey;
-      keep.lotUncertain = true;
-      keep.lotWarning = "地號分號兩次讀到的不一樣（" + before + "、" + extra.lotKey + "），已先用 " + keep.lotKey + "。請核對。";
-      keep.zones = null;
-      keep.zoneStatus = "";
-    }
-    if (keep.areaM2 == null && extra.areaM2 != null) keep.areaM2 = extra.areaM2;
-    if (keep.shareValue == null && extra.shareValue != null) {
-      keep.shareText = extra.shareText;
-      keep.shareValue = extra.shareValue;
-    }
-    if (!keep.district && extra.district) keep.district = extra.district;
-    if (keep.main && extra.sectionFrom && !keep.sectionFrom) keep.sectionFrom = extra.sectionFrom;
-    if (keep.areaM2 != null && keep.shareValue != null) keep.ping = toPing(keep.areaM2 * keep.shareValue);
+  function sameParcelRecord(a, b) {
+    if (!a || !b || parcelId(a) !== parcelId(b)) return false;
+    if (a.shareText && b.shareText && a.shareText !== b.shareText) return false;
+    return true;
   }
 
   function mergeHoldings(state, incoming) {
@@ -740,8 +727,13 @@
       var incomingParcel = fresh[i];
       var folded = false;
       for (var p = 0; p < parcels.length; p++) {
-        if (!sameReading(parcels[p], incomingParcel)) continue;
-        if (parcelId(parcels[p]) !== parcelId(incomingParcel)) foldParcel(parcels[p], incomingParcel);
+        if (!sameParcelRecord(parcels[p], incomingParcel)) continue;
+        if (parcels[p].areaM2 == null && incomingParcel.areaM2 != null) parcels[p].areaM2 = incomingParcel.areaM2;
+        if (parcels[p].shareValue == null && incomingParcel.shareValue != null) {
+          parcels[p].shareText = incomingParcel.shareText;
+          parcels[p].shareValue = incomingParcel.shareValue;
+          if (parcels[p].areaM2 != null) parcels[p].ping = toPing(parcels[p].areaM2 * parcels[p].shareValue);
+        }
         skippedParcels.push(incomingParcel);
         folded = true;
         break;
@@ -764,7 +756,7 @@
 
   function buildingRecord(raw) {
     var clipped = clipMarkSection(raw, "building");
-    var text = compact(clipped);
+    var text = compact(headerText(raw) + "\n" + clipped);
     var parsed = root.Transcript && root.Transcript.parseTranscript ? root.Transcript.parseTranscript(clipped) : null;
     var bid = text ? parseBuildingId(text) : null;
     var sections = text ? findSections(text) : [];

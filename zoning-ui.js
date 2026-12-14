@@ -318,6 +318,7 @@
     renderStatus();
     writeTotals();
     if (window.ValuationApp && window.ValuationApp.refresh) window.ValuationApp.refresh();
+    scheduleCloudSave();
   }
 
   function writeTotals() {
@@ -986,6 +987,194 @@
     });
   }
 
+  var CLOUD_URL = "https://tv-valuation-store.rec-draw.workers.dev/records";
+  var CLOUD_PASS = "tv-public-shared-v1";
+  var cloudTimer = null;
+  var cloudHydrated = false;
+  var cloudDirty = false;
+
+  function cloudStatus(message) {
+    text(el("cloud-status"), message || "");
+  }
+
+  function taipeiClock(iso) {
+    var when = iso ? new Date(iso) : new Date();
+    if (!isFinite(when.getTime())) when = new Date();
+    return new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Taipei",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(when);
+  }
+
+  function numOrKeep(value) {
+    if (value == null || value === "") return null;
+    var n = Number(value);
+    return isFinite(n) ? n : null;
+  }
+
+  function cloudPayload() {
+    return {
+      land: book.parcels.map(function (p) {
+        return {
+          district: p.district || "",
+          main: p.main || "",
+          sub: p.sub == null ? "" : String(p.sub),
+          lotKey: p.lotKey || "",
+          areaM2: numOrKeep(p.areaM2),
+          shareText: p.shareText || "",
+          shareValue: numOrKeep(p.shareValue),
+          ping: numOrKeep(p.ping),
+          zones: Array.isArray(p.zones) ? p.zones.slice() : [],
+          zoneStatus: p.zoneStatus || "",
+        };
+      }),
+      building: book.buildings.map(function (b) {
+        return {
+          buildNo: b.buildNo || "",
+          district: b.district || "",
+          main: b.main || "",
+          sub: b.sub == null ? "" : String(b.sub),
+          address: b.address || "",
+          mainPing: numOrKeep(b.mainPing),
+          attachedPing: numOrKeep(b.attachedPing),
+          commonSharePing: numOrKeep(b.commonSharePing),
+          commonShareText: b.commonShareText || "",
+          totalPing: numOrKeep(b.totalPing),
+          parkingPing: numOrKeep(b.parkingPing),
+          floor: b.floor == null ? null : b.floor,
+          completeDate: b.completeDate || "",
+          age: numOrKeep(b.age),
+          suggestedType: b.suggestedType || "",
+        };
+      }),
+    };
+  }
+
+  function cloudRequest(method, body) {
+    var headers = { "X-Passcode": CLOUD_PASS };
+    var opts = { method: method, headers: headers };
+    if (body) {
+      var raw = JSON.stringify(body);
+      if (raw.length > 200000) return Promise.reject(new Error("清單超過 200KB，無法儲存。"));
+      headers["Content-Type"] = "application/json";
+      opts.body = raw;
+    }
+    return fetch(CLOUD_URL, opts).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        if (method === "GET" && res.status === 404) return { land: [], building: [] };
+        if (!res.ok || (data && data.ok === false)) {
+          throw new Error((data && (data.error || data.message)) || ("雲端回應 " + res.status));
+        }
+        return data || {};
+      });
+    });
+  }
+
+  function restoreCloud(data) {
+    var land = Array.isArray(data.land) ? data.land : [];
+    var building = Array.isArray(data.building) ? data.building : [];
+    book.parcels = land.map(function (p) {
+      return {
+        district: p.district || "",
+        main: p.main || "",
+        sub: p.sub === "" || p.sub == null ? null : String(p.sub),
+        lotKey: p.lotKey || "",
+        areaM2: numOrKeep(p.areaM2),
+        shareText: p.shareText || null,
+        shareValue: numOrKeep(p.shareValue),
+        ping: numOrKeep(p.ping),
+        zones: Array.isArray(p.zones) ? p.zones.slice() : null,
+        zoneStatus: p.zoneStatus || (Array.isArray(p.zones) && p.zones.length ? "hit" : ""),
+        gen: -1,
+        side: "cloud",
+      };
+    });
+    book.buildings = building.map(function (b) {
+      return {
+        buildNo: b.buildNo || "",
+        district: b.district || "",
+        main: b.main || "",
+        sub: b.sub === "" || b.sub == null ? null : String(b.sub),
+        address: b.address || "",
+        mainPing: numOrKeep(b.mainPing),
+        attachedPing: numOrKeep(b.attachedPing),
+        commonSharePing: numOrKeep(b.commonSharePing),
+        commonShareText: b.commonShareText || null,
+        totalPing: numOrKeep(b.totalPing),
+        parkingPing: numOrKeep(b.parkingPing),
+        floor: b.floor == null || b.floor === "" ? null : b.floor,
+        completeDate: b.completeDate || "",
+        age: numOrKeep(b.age),
+        suggestedType: b.suggestedType || "",
+        gen: -1,
+        side: "cloud",
+      };
+    });
+    if (el("land-raw")) el("land-raw").value = "";
+    if (el("bldg-raw")) el("bldg-raw").value = "";
+    landNotices = [];
+    bldgNotices = [];
+    applied = false;
+    appliedNote = "";
+    session = book.parcels.length + book.buildings.length > 0;
+    hideApplied();
+    renderBook();
+    renderStatus();
+  }
+
+  function scheduleCloudSave() {
+    cloudDirty = true;
+    if (!cloudHydrated) return;
+    if (cloudTimer) clearTimeout(cloudTimer);
+    cloudTimer = setTimeout(flushCloud, 1000);
+  }
+
+  function flushCloud() {
+    cloudTimer = null;
+    if (!cloudHydrated || !cloudDirty) return;
+    cloudDirty = false;
+    cloudRequest("PUT", cloudPayload()).then(function (data) {
+      cloudStatus("已自動儲存 " + taipeiClock(data && data.savedAt));
+    }).catch(function (err) {
+      cloudDirty = true;
+      cloudStatus(err && err.message ? err.message : "自動儲存失敗。");
+    });
+  }
+
+  function loadCloud(done) {
+    cloudStatus("正在讀取雲端清單…");
+    cloudRequest("GET").then(function (data) {
+      if (!cloudDirty) restoreCloud(data || {});
+      if (data && ((data.land && data.land.length) || (data.building && data.building.length))) {
+        cloudStatus(data.savedAt ? "已讀回公開清單。上次儲存 " + taipeiClock(data.savedAt) + "。請按完成才會帶入試算。" : "已讀回公開清單。請按完成才會帶入試算。");
+      } else if (!cloudDirty) {
+        cloudStatus("公開清單目前是空的。");
+      }
+      if (done) done();
+    }).catch(function (err) {
+      cloudStatus(err && err.message ? err.message : "雲端暫時讀不到。");
+      if (done) done();
+    });
+  }
+
+  function deleteCloud() {
+    var ok = window.confirm("清除後，所有打開這個網站的人都看不到這份雲端清單。這支手機上的清單會留著。確定清除？");
+    if (!ok) return;
+    if (cloudTimer) clearTimeout(cloudTimer);
+    cloudDirty = false;
+    cloudRequest("DELETE").then(function () {
+      cloudStatus("已清除雲端資料。這支手機上的清單還在。");
+    }).catch(function (err) {
+      cloudStatus(err && err.message ? err.message : "清除失敗。");
+    });
+  }
+
+  function initCloud() {
+    loadCloud(function () { cloudHydrated = true; if (cloudDirty) scheduleCloudSave(); });
+  }
+
   function bind() {
     ["zone-dist"].forEach(function (id) {
       var node = el(id);
@@ -1032,6 +1221,9 @@
       e.preventDefault();
       finishScan();
     });
+    var cloudDelete = el("cloud-delete");
+    if (cloudDelete) cloudDelete.addEventListener("click", function (e) { e.preventDefault(); deleteCloud(); });
+    initCloud();
     refreshLinks();
     renderBook();
     ensureIndex().catch(function () {

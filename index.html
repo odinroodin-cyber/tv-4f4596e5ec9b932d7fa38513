@@ -209,7 +209,7 @@
     <div id="app" hidden>
       <section class="card" id="land-card">
         <h2>土地謄本（地號）</h2>
-        <p class="callout info">辨識只在這支手機或電腦上進行，照片、PDF 與文字<strong>不會上傳</strong>，也不寫入 localStorage。只讀<strong>土地標示部</strong>；遇到所有權部或他項權利部就停下，不擷取姓名、住址、身分證或抵押。連續讀多張會累加。同一行政區、段、小段、地號不會加第二次，面積也不會再算一次。</p>
+        <p class="callout info">辨識只在這支手機或電腦上進行，照片、PDF 與辨識原文<strong>不會上傳</strong>，也不寫入 localStorage。只讀<strong>土地標示部</strong>；遇到所有權部或他項權利部就停下，不擷取姓名、住址、身分證或抵押。連續讀多張會累加。同一行政區、段、小段、地號，而且權利範圍也相同，才不會加第二次。子號或權利範圍不同會各留一筆。</p>
         <div class="file-row">
           <label class="file-btn" for="land-camera">拍照讀土地謄本</label>
           <input id="land-camera" class="sr-file" type="file" accept="image/*,application/pdf" capture="environment">
@@ -259,6 +259,15 @@
           <button id="btn-finish" type="button">完成，帶入試算</button>
         </div>
         <p class="muted">按下後才把建物標示部的門牌、不含車位的權狀坪、樓層與屋齡填入試算，顯示全部地號的分區摘要，並載入地圖。清單若再增刪或修改，要再按一次。</p>
+      </section>
+
+      <section class="card" id="cloud-card">
+        <h2>雲端暫存</h2>
+        <p class="callout info">清單會自動存到同一個公開空間，打開這個網站的人都讀得到、也改得到。送出的只有地號、建號、面積、權利範圍、使用分區和建物門牌。姓名、住址、身分證、抵押和辨識原文不會送出，也不寫進瀏覽器。讀回來的清單仍要按「完成，帶入試算」才會進估價。</p>
+        <p id="cloud-status" class="muted">正在讀取雲端清單…</p>
+        <div class="row-actions">
+          <button id="cloud-delete" type="button">清除雲端資料</button>
+        </div>
       </section>
 
       <section class="card" id="zoning-card">
@@ -406,12 +415,12 @@
       </section>
     </div>
   </main>
-  <footer>資料來自政府開放資料，試算與謄本辨識都在瀏覽器內完成，不會上傳謄本。頁面最後對應資料批次涵蓋至 2026 年 10 月左右的週報。</footer>
-  <script src="transcript.js?v=20261214g"></script>
-  <script src="ocr.js?v=20261214g"></script>
-  <script src="zoning.js?v=20261214g"></script>
-  <script src="app.js?v=20261214g"></script>
-  <script src="zoning-ui.js?v=20261214g"></script>
-  <script src="transcript-ui.js?v=20261214g"></script>
+  <footer>資料來自政府開放資料。謄本辨識在瀏覽器內完成，不會上傳謄本。雲端清單是公開的，只含標示部欄位。頁面最後對應資料批次涵蓋至 2026 年 10 月左右的週報。</footer>
+  <script src="transcript.js?v=20261214j"></script>
+  <script src="ocr.js?v=20261214j"></script>
+  <script src="zoning.js?v=20261214j"></script>
+  <script src="app.js?v=20261214j"></script>
+  <script src="zoning-ui.js?v=20261214j"></script>
+  <script src="transcript-ui.js?v=20261214j"></script>
 </body>
 </html>

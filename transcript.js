@@ -25,7 +25,7 @@
   }
 
   function compact(s) {
-    return normalize(s).replace(/[\s\u00a0\u200b]+/g, "");
+    return normalize(s).replace(/[\s\u00a0\u200b]+/g, "").replace(/[*＊]+/g, "");
   }
 
   function isIntStr(s) {
@@ -277,12 +277,25 @@
       var mainChunk = fieldAfter(text, /主建物/, /附屬建物|共有部分|權利範圍|土地面積|土地標示|所有權/);
       var mainAreas = areasIn(mainChunk, true);
       if (mainAreas.found) mainM2 = mainAreas.main;
+      if (mainM2 == null) {
+        var floorArea = text.match(/層次面積[^0-9]{0,16}([0-9]+(?:\.[0-9]+)?)平方公尺/);
+        if (floorArea) mainM2 = parseNumber(floorArea[1]);
+      }
 
       var attChunk = fieldAfter(text, /附屬建物/, /共有部分|權利範圍|土地面積|土地標示|所有權|建物總面積/);
       var attAreas = areasIn(attChunk, true);
       if (attAreas.found) {
         attachedM2 = attAreas.main;
         attachedPark = attAreas.park;
+      }
+      if (attachedM2 == null) {
+        var attAt = text.search(/附屬建物/);
+        if (attAt >= 0) {
+          var attWin = text.slice(attAt, attAt + 80);
+          var attNum = attWin.match(/([0-9]+(?:\.[0-9]+)?)平方公尺/);
+          if (!attNum) attNum = text.slice(Math.max(0, attAt - 30), attAt + 40).match(/([0-9]+(?:\.[0-9]+)?)平方公尺/);
+          if (attNum) attachedM2 = parseNumber(attNum[1]);
+        }
       }
 
       var comChunk = fieldAfter(text, /共有部分/, /土地面積|土地標示|所有權人|主建物|附屬建物|建物門牌|建物總面積/);

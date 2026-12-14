@@ -154,12 +154,21 @@ assert.strictEqual(noisyRec.parcels[0].main, "懷生");
 assert.strictEqual(noisyRec.parcels[0].sub, "3");
 assert.strictEqual(noisyRec.parcels[0].lotKey, "0430-0001");
 assert.strictEqual(noisyRec.parcels[0].areaM2, 695);
-assert.strictEqual(noisyRec.parcels[0].shareText, "10000分之2");
+assert.strictEqual(noisyRec.parcels[0].shareText, "10000分之102");
+var masked = "土地標示部大安區懷生段三小段地號0430-0001面積******695.00平方公尺土地所有權部權利範圍*****10000分之102*****歷次取得權利範圍10000分之2244他項權利部權利範圍10000分之9";
+var maskedRec = Z.landRecord(masked, index);
+assert.strictEqual(maskedRec.parcels[0].lotKey, "0430-0001");
+assert.strictEqual(maskedRec.parcels[0].areaM2, 695);
+assert.strictEqual(maskedRec.parcels[0].shareText, "10000分之102");
+var zeroDen = Z.landRecord("土地標示部大安區懷生段三小段地號0430-0001面積695平方公尺所有權部權利範圍0000分之102歷次取得權利範圍1000000分之2244");
+assert.strictEqual(zeroDen.parcels[0].shareText, "10000分之102");
+assert.strictEqual(zeroDen.parcels[0].sub, "3");
+assert.strictEqual(maskedRec.parcels[0].main, "懷生");
 var noHead = "士地登記第一類謄本大安區懷生乙丙三小0430-0o01地號面積695.00平方公尺地上建物建號共49棟權利範圍110000分之102他項權利部權利範圍10000分之9";
 var noHeadRec = Z.landRecord(noHead);
 assert.strictEqual(noHeadRec.parcels[0].main, "懷生");
 assert.strictEqual(noHeadRec.parcels[0].lotKey, "0430-0001");
-assert.strictEqual(noHeadRec.parcels[0].shareText, "10000分之2");
+assert.strictEqual(noHeadRec.parcels[0].shareText, "10000分之102");
 assert.ok(noisyRec.clipped.indexOf("某路") < 0);
 var hs = Z.landRecord(huaiSheng);
 assert.strictEqual(hs.parcels.length, 1);
@@ -232,18 +241,43 @@ assert.strictEqual(garbageRec.parcels[0].sub, "3");
 assert.strictEqual(garbageRec.parcels[0].sectionFrom, "人壞");
 assert.strictEqual(garbageRec.parcels[0].areaM2, 695);
 
-garbageRec.parcels[0].areaM2 = null;
-var folded = Z.mergeHoldings({ parcels: zeroRec.parcels, buildings: [] }, { parcels: garbageRec.parcels });
-assert.strictEqual(folded.parcels.length, 1);
-assert.strictEqual(folded.parcels[0].lotKey, "0430-0001");
-assert.strictEqual(folded.parcels[0].areaM2, 695);
-assert.strictEqual(folded.skippedParcels.length, 1);
+var keptApart = Z.mergeHoldings({ parcels: zeroRec.parcels, buildings: [] }, { parcels: garbageRec.parcels });
+assert.strictEqual(keptApart.parcels.length, 2);
+assert.strictEqual(keptApart.parcels[0].lotKey, "0430-0001");
+assert.strictEqual(keptApart.parcels[1].lotKey, "0430-0002");
 
 var separate = Z.mergeHoldings(
   { parcels: [{ district: "大安區", main: "懷生", sub: "3", lotKey: "0430-0001", areaM2: 695 }], buildings: [] },
   { parcels: [{ district: "大安區", main: "懷生", sub: "3", lotKey: "0430-0002", areaM2: 100 }] }
 );
 assert.strictEqual(separate.parcels.length, 2);
+var sameLotDifferentShare = Z.mergeHoldings(
+  { parcels: [{ district: "大安區", main: "懷生", sub: "3", lotKey: "0430-0001", areaM2: 695, shareText: "10000分之102", shareValue: 0.0102 }], buildings: [] },
+  { parcels: [{ district: "大安區", main: "懷生", sub: "3", lotKey: "0430-0001", areaM2: 695, shareText: "10000分之2", shareValue: 0.0002 }] }
+);
+assert.strictEqual(sameLotDifferentShare.parcels.length, 2);
+var bld = [
+  "建物登記第一類謄本",
+  "大安區懷生段三小段 02933-000建號",
+  "建物標示部",
+  "建物門牌忠孝東路三段52號十樓之1",
+  "建物坐落地號懷生段三小段0430-0002",
+  "層次十層",
+  "層次面積95.38平方公尺",
+  "附屬建物用途陽臺",
+  "面積13.69平方公尺",
+  "共有部分懷生段三小段02984-000建號3855.89平方公尺",
+  "權利範圍10000分之101",
+  "建物所有權部",
+  "權利範圍全部",
+].join("\n");
+assert.strictEqual(Z.classifyTranscript(bld), "building");
+var bldRec = Z.buildingRecord(bld);
+assert.strictEqual(bldRec.building.buildNo, "02933-000");
+assert.ok(bldRec.building.address.indexOf("忠孝東路三段52號") >= 0, bldRec.building.address);
+assert.strictEqual(bldRec.building.mainPing, 28.85);
+assert.strictEqual(bldRec.building.attachedPing, 4.14);
+assert.strictEqual(bldRec.building.commonShareText, "10000分之101");
 
 var bareChild = Z.landRecord("土地標示部\n大安區大安段一小段\n地號0059號\n面積100平方公尺\n");
 assert.strictEqual(bareChild.parcels[0].lotKey, "0059-0000");
