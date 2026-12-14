@@ -330,6 +330,7 @@
   }
 
   function lotMatches(text) {
+    text = String(text || "").replace(/[oO○〇]/g, "0");
     var found = [];
     function add(index, end, mother, child) {
       var key = parcelKey(mother, child);
@@ -427,10 +428,20 @@
     return body;
   }
 
+  function hasBareLandTitle(t) {
+    var re = /地登[記紀]/g;
+    var m;
+    while ((m = re.exec(t))) {
+      var prev = m.index > 0 ? t.charAt(m.index - 1) : "";
+      if (prev !== "建") return true;
+    }
+    return false;
+  }
+
   function classifyTranscript(raw) {
     // 地上建物建號 is a land-標示部 field (buildings sitting on the parcel), not a building transcript.
     var t = compact(raw).replace(/地上建物建[號記紀]/g, "");
-    var landTitle = /[土士]地登[記紀]/.test(t);
+    var landTitle = /[土士]地登[記紀]/.test(t) || hasBareLandTitle(t);
     var bldTitle = /建物登[記紀]/.test(t);
     var landMark = /[土士]地標示/.test(t);
     var bldMark = /建物標示/.test(t);
@@ -460,13 +471,23 @@
   }
 
   function parseTitleParcel(raw) {
-    var head = headerText(raw);
+    var head = headerText(raw).replace(/[oO○〇]/g, "0");
     var sections = findSections(head);
     var lots = lotMatches(head);
-    if (!lots.length || !sections.length) return null;
+    if (!lots.length) {
+      var loose = head.match(/([0-9]{4})-([0-9]{4})/);
+      if (loose) {
+        lots = [{ index: loose.index, end: loose.index + loose[0].length, key: parcelKey(loose[1], loose[2]), mother: loose[1], child: loose[2] }];
+      }
+    }
+    if (!lots.length) return null;
     var lot = lots[0];
-    var sec = sectionAt(sections, lot.index, null);
-    if (!sec.main) return null;
+    var sec = sections.length ? sectionAt(sections, lot.index, null) : { main: null, district: null, sub: null };
+    if (!sec.main) {
+      var fuzzy = fuzzySectionNear(head, lot.index);
+      if (!fuzzy) return null;
+      sec = fuzzy;
+    }
     if (!sec.district) {
       var d;
       for (d = 0; d < DISTRICTS.length; d++) {
@@ -485,35 +506,49 @@
     };
   }
 
+  function unstampShare(token) {
+    var m = String(token || "").match(/^1([0-9]+)分之1([0-9]+)$/);
+    if (!m) return null;
+    if (m[1] !== "1000" && m[1] !== "10000" && m[1] !== "100000" && m[1] !== "1000000") return null;
+    return shareInfo(m[1] + "分之" + String(parseInt(m[2], 10)));
+  }
+
   function ownershipShare(raw) {
     var s = String(raw || "");
     var start = labelIndex(s, "土地所有權部");
     if (start < 0) start = labelIndex(s, "所有權部");
-    if (start < 0) return null;
-    var rest = s.slice(start);
+    var rest;
+    if (start < 0) {
+      var mark = labelIndex(s, "權利範圍");
+      if (mark < 0) return null;
+      rest = s.slice(mark);
+    } else {
+      rest = s.slice(start);
+    }
     var endPos = labelIndex(rest, "他項權利部");
     if (endPos > 0) rest = rest.slice(0, endPos);
     var t = compact(rest);
     var re = /權利範圍(全部|所有權全部|[0-9]+分之[0-9]+|[0-9]+(?:\.[0-9]+)?\/[0-9]+(?:\.[0-9]+)?)/g;
-    var seen = {};
-    var list = [];
+    var m = re.exec(t);
+    if (!m) return null;
+    return unstampShare(m[1]) || shareInfo(m[1]);
+  }
+
+  function fuzzySectionNear(head, lotIndex) {
+    var win = head.slice(Math.max(0, lotIndex - 18), lotIndex);
+    var re = /([\u4e00-\u9fff]{2})[\u4e00-\u9fff]{0,2}([0-9一二三四五六七八九十])小/g;
     var m;
-    while ((m = re.exec(t))) {
-      if (seen[m[1]]) continue;
-      seen[m[1]] = 1;
-      var info = shareInfo(m[1]);
-      if (info) list.push(info);
+    var best = null;
+    while ((m = re.exec(win))) best = m;
+    if (!best) return null;
+    var pre = win.slice(Math.max(0, best.index - 6), best.index);
+    var district = null;
+    var d;
+    for (d = 0; d < DISTRICTS.length; d++) {
+      var shortName = DISTRICTS[d].slice(0, DISTRICTS[d].length - 1);
+      if (pre.indexOf(DISTRICTS[d]) >= 0 || pre.indexOf(shortName) >= 0) district = DISTRICTS[d];
     }
-    if (!list.length) return null;
-    if (list.length === 1) return list[0];
-    var sum = 0;
-    var texts = [];
-    var i;
-    for (i = 0; i < list.length; i++) {
-      sum += list[i].value;
-      texts.push(list[i].text);
-    }
-    return { value: Math.round(sum * 10000) / 10000, text: texts.join("、") };
+    return { district: district, main: best[1], sub: String(subToKey(best[2])), subExplicit: true };
   }
 
   function parseBuildingId(text) {

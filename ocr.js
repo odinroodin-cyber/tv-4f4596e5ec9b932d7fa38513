@@ -10,6 +10,9 @@
   var PDF_WORKER = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
   var KEYWORDS = /門牌|平方公|主要用途|主要建材|建築完成|權利範圍|層次|層數|謄本|共有部分|主建物/;
   var MAX_PAGES = 8;
+  var PDF_DPI = 300;
+  var PDF_BASE_DPI = 72;
+  var MAX_EDGE = 3400;
   var worker = null;
   var workerLoading = null;
 
@@ -45,7 +48,7 @@
     workerLoading = loadScript(TESS_SRC)
       .then(function () {
         progress(cb, "正在載入中文辨識語系（僅程式，不上傳謄本）…", 0);
-        return window.Tesseract.createWorker("chi_tra+eng", 1, {
+        return window.Tesseract.createWorker("chi_tra", 1, {
           workerPath: TESS_WORKER,
           corePath: TESS_CORE,
           langPath: LANG_PATH,
@@ -61,9 +64,11 @@
         });
       })
       .then(function (w) {
-        worker = w;
-        workerLoading = null;
-        return w;
+        return w.setParameters({ tessedit_pageseg_mode: "6" }).then(function () {
+          worker = w;
+          workerLoading = null;
+          return w;
+        });
       })
       .catch(function (err) {
         workerLoading = null;
@@ -99,8 +104,8 @@
   function imageToCanvas(img) {
     var w = img.naturalWidth || img.width;
     var h = img.naturalHeight || img.height;
-    var max = 2000;
-    var scale = w > max ? max / w : 1;
+    var max = 2400;
+    var scale = Math.max(w, h) > max ? max / Math.max(w, h) : 1;
     var canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(w * scale));
     canvas.height = Math.max(1, Math.round(h * scale));
@@ -108,7 +113,58 @@
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return suppressStamp(canvas);
+  }
+
+  function suppressStamp(canvas, grayscaleOnly) {
+    var ctx = canvas.getContext("2d", { willReadFrequently: true });
+    var img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    var d = img.data;
+    var i, r, g, b, y, v, red;
+    for (i = 0; i < d.length; i += 4) {
+      r = d[i];
+      g = d[i + 1];
+      b = d[i + 2];
+      y = (r * 77 + g * 150 + b * 29) >> 8;
+      red = (r > g + 8 && r > b + 8 && y > 80) || (r > 90 && r > g + 28 && r > b + 28);
+      if (red && y > 40) {
+        d[i] = d[i + 1] = d[i + 2] = 255;
+        continue;
+      }
+      if (grayscaleOnly) {
+        d[i] = d[i + 1] = d[i + 2] = y;
+        continue;
+      }
+      v = y < 145 ? 0 : 255;
+      d[i] = d[i + 1] = d[i + 2] = v;
+    }
+    ctx.putImageData(img, 0, 0);
     return canvas;
+  }
+
+  function upscale(canvas, factor) {
+    var out = document.createElement("canvas");
+    out.width = canvas.width * factor;
+    out.height = canvas.height * factor;
+    var ctx = out.getContext("2d", { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.drawImage(canvas, 0, 0, out.width, out.height);
+    return out;
+  }
+
+  function cropBand(canvas, y0, y1) {
+    var y = Math.max(0, Math.round(y0));
+    var h = Math.max(1, Math.round(y1) - y);
+    var out = document.createElement("canvas");
+    out.width = canvas.width;
+    out.height = h;
+    var ctx = out.getContext("2d", { willReadFrequently: true });
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.drawImage(canvas, 0, y, canvas.width, h, 0, 0, canvas.width, h);
+    return out;
   }
 
   function releaseCanvas(canvas) {
@@ -148,12 +204,17 @@
     });
   }
 
-  function renderPage(page, scale) {
-    var viewport = page.getViewport({ scale: scale || 2 });
+  function renderPage(page) {
+    var scale = PDF_DPI / PDF_BASE_DPI;
+    var viewport = page.getViewport({ scale: scale });
+    var edge = Math.max(viewport.width, viewport.height);
+    if (edge > MAX_EDGE) viewport = page.getViewport({ scale: scale * (MAX_EDGE / edge) });
     var canvas = document.createElement("canvas");
-    canvas.width = Math.round(viewport.width);
-    canvas.height = Math.round(viewport.height);
+    canvas.width = Math.max(1, Math.round(viewport.width));
+    canvas.height = Math.max(1, Math.round(viewport.height));
     var ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
     return page.render({ canvasContext: ctx, viewport: viewport }).promise.then(function () {
       return canvas;
     });
@@ -197,10 +258,31 @@
             return function () {
               progress(cb, "文字層不足，改在本機辨識第 " + i + "／" + n + " 頁…", (i - 1) / n);
               return pdf.getPage(i).then(function (page) {
-                return renderPage(page, 2).then(function (canvas) {
-                  return ocrCanvas(canvas, cb, "正在辨識第 " + i + "／" + n + " 頁…").then(function (t) {
-                    releaseCanvas(canvas);
-                    ocrParts.push(t || "");
+                return renderPage(page).then(function (canvas) {
+                  var title = "";
+                  var bodyCanvas = canvas;
+                  var titleCanvas = null;
+                  if (i === 1) {
+                    var split = Math.round(canvas.height * 0.24);
+                    var titleColor = cropBand(canvas, 0, split);
+                    suppressStamp(titleColor, true);
+                    titleCanvas = upscale(titleColor, 2);
+                    releaseCanvas(titleColor);
+                    bodyCanvas = cropBand(canvas, split, canvas.height);
+                    suppressStamp(bodyCanvas, false);
+                  } else {
+                    suppressStamp(canvas, false);
+                  }
+                  var seq = titleCanvas
+                    ? ocrCanvas(titleCanvas, cb, "正在辨識第 1 頁標題…").then(function (t) { title = t || ""; })
+                    : Promise.resolve();
+                  return seq.then(function () {
+                    return ocrCanvas(bodyCanvas, cb, "正在辨識第 " + i + "／" + n + " 頁…").then(function (t) {
+                      releaseCanvas(titleCanvas);
+                      if (bodyCanvas !== canvas) releaseCanvas(bodyCanvas);
+                      releaseCanvas(canvas);
+                      ocrParts.push((title ? title + "\n" : "") + (t || ""));
+                    });
                   });
                 });
               });

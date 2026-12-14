@@ -535,7 +535,15 @@
     }).catch(function () { renderBook(); });
   }
 
+  function showSectionText(kind, raw) {
+    var node = el(kind === "land" ? "land-raw" : "bldg-raw");
+    if (!node) return;
+    var clipped = Z().clipMarkSection(raw || "", kind);
+    node.value = clipped && String(clipped).replace(/\s+/g, "").length ? clipped : String(raw || "");
+  }
+
   function ingestKind(raw, kind, mode) {
+    showSectionText(kind, raw);
     var got = Z().classifyTranscript(raw);
     if (got !== "unknown" && got !== kind) {
       var msg = got === "building" ? "這份看起來是建物謄本，請用建物區上傳" : "這份看起來是土地謄本，請用土地區上傳";
