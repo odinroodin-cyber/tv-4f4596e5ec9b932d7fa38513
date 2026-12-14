@@ -18,7 +18,9 @@
   }
 
   function compact(s) {
-    return normalize(s).replace(/[\s\u00a0\u200b:：,，.。、]+/g, "");
+    return normalize(s)
+      .replace(/[\s\u00a0\u200b:：,，。、]+/g, "")
+      .replace(/\.(?![0-9])/g, "");
   }
 
   function pad4(n) {
@@ -426,22 +428,92 @@
   }
 
   function classifyTranscript(raw) {
-    var t = compact(raw);
-    var landHead = /土地標示部|土地登記/.test(t);
-    var bldHead = /建物標示部|建物登記/.test(t);
-    if (bldHead && !landHead) return "building";
-    if (landHead && !bldHead) return "land";
-    if (bldHead && landHead) {
-      var bi = t.search(/建物標示部|建物登記/);
-      var li = t.search(/土地標示部|土地登記/);
-      return bi <= li ? "building" : "land";
+    // 地上建物建號 is a land-標示部 field (buildings sitting on the parcel), not a building transcript.
+    var t = compact(raw).replace(/地上建物建[號記紀]/g, "");
+    var landTitle = /[土士]地登[記紀]/.test(t);
+    var bldTitle = /建物登[記紀]/.test(t);
+    var landMark = /[土士]地標示/.test(t);
+    var bldMark = /建物標示/.test(t);
+    if (landTitle && !bldTitle) return "land";
+    if (bldTitle && !landTitle) return "building";
+    if (landTitle && bldTitle) {
+      return t.search(/[土士]地登/) <= t.search(/建物登/) ? "land" : "building";
     }
-    var bld = /建物門牌|建號|主建物|附屬建物/.test(t);
-    var land = /地號/.test(t);
-    if (bld && !land) return "building";
-    if (land && !bld) return "land";
-    if (bld && land) return "building";
+    if (landMark && !bldMark) return "land";
+    if (bldMark && !landMark) return "building";
+    if (landMark && bldMark) {
+      return t.search(/[土士]地標示/) <= t.search(/建物標示/) ? "land" : "building";
+    }
+    var door = /建物門牌|主建物|附屬建物/.test(t);
+    var landLine = /地號/.test(t) || /段[0-9一二三四五六七八九十]*小段/.test(t);
+    if (door && !landLine) return "building";
+    if (landLine && !door) return "land";
+    if (door && landLine) return "building";
     return "unknown";
+  }
+
+  function headerText(raw) {
+    var text = compact(raw);
+    var cut = text.search(/[土士]地標示|建物標示/);
+    if (cut > 12) return text.slice(0, cut);
+    return text.slice(0, 360);
+  }
+
+  function parseTitleParcel(raw) {
+    var head = headerText(raw);
+    var sections = findSections(head);
+    var lots = lotMatches(head);
+    if (!lots.length || !sections.length) return null;
+    var lot = lots[0];
+    var sec = sectionAt(sections, lot.index, null);
+    if (!sec.main) return null;
+    if (!sec.district) {
+      var d;
+      for (d = 0; d < DISTRICTS.length; d++) {
+        if (head.indexOf(DISTRICTS[d]) >= 0) { sec.district = DISTRICTS[d]; break; }
+      }
+    }
+    return {
+      district: sec.district,
+      main: sec.main,
+      sub: sec.sub,
+      lotKey: lot.key,
+      areaM2: null,
+      shareText: null,
+      shareValue: null,
+      ping: null,
+    };
+  }
+
+  function ownershipShare(raw) {
+    var s = String(raw || "");
+    var start = labelIndex(s, "土地所有權部");
+    if (start < 0) start = labelIndex(s, "所有權部");
+    if (start < 0) return null;
+    var rest = s.slice(start);
+    var endPos = labelIndex(rest, "他項權利部");
+    if (endPos > 0) rest = rest.slice(0, endPos);
+    var t = compact(rest);
+    var re = /權利範圍(全部|所有權全部|[0-9]+分之[0-9]+|[0-9]+(?:\.[0-9]+)?\/[0-9]+(?:\.[0-9]+)?)/g;
+    var seen = {};
+    var list = [];
+    var m;
+    while ((m = re.exec(t))) {
+      if (seen[m[1]]) continue;
+      seen[m[1]] = 1;
+      var info = shareInfo(m[1]);
+      if (info) list.push(info);
+    }
+    if (!list.length) return null;
+    if (list.length === 1) return list[0];
+    var sum = 0;
+    var texts = [];
+    var i;
+    for (i = 0; i < list.length; i++) {
+      sum += list[i].value;
+      texts.push(list[i].text);
+    }
+    return { value: Math.round(sum * 10000) / 10000, text: texts.join("、") };
   }
 
   function parseBuildingId(text) {
@@ -617,11 +689,33 @@
     };
   }
 
+  function applyShareAndArea(parcel, area, share) {
+    if (area != null) parcel.areaM2 = area;
+    if (share) {
+      parcel.shareText = share.text;
+      parcel.shareValue = share.value;
+    }
+    parcel.ping = parcel.shareValue != null && parcel.areaM2 != null ? toPing(parcel.areaM2 * parcel.shareValue) : null;
+    return parcel;
+  }
+
   function landRecord(raw) {
     var clipped = clipMarkSection(raw, "land");
-    var holdings = parseHoldings(clipped, null);
+    var body = compact(clipped);
+    var matter = body.search(/其他登記事項/);
+    var mainBody = matter > 0 ? body.slice(0, matter) : body;
+    var area = areaIn(mainBody);
+    var share = ownershipShare(raw);
+    if (!share) share = shareIn(mainBody);
+    var title = parseTitleParcel(raw);
+    if (title && title.lotKey) {
+      applyShareAndArea(title, area, share);
+      return { parcels: [title], building: null, clipped: clipped, district: title.district };
+    }
+    var holdings = parseHoldings(mainBody, null);
     holdings.building = null;
     holdings.clipped = clipped;
+    if (holdings.parcels.length === 1) applyShareAndArea(holdings.parcels[0], holdings.parcels[0].areaM2 != null ? holdings.parcels[0].areaM2 : area, share);
     return holdings;
   }
 

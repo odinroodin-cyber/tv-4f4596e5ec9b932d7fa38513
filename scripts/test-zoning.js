@@ -113,10 +113,51 @@ assert.strictEqual(holdings.parcels[0].lotKey, "0059-0000");
 assert.strictEqual(holdings.parcels[0].areaM2, 100);
 assert.ok(holdings.parcels[0].shareValue > 0 && holdings.parcels[0].shareValue < 1);
 
-var lateShare = "土地標示部 地號 0059-0000 面積 100平方公尺 所有權部 權利範圍 10000分之250 住址 臺北市信義區市府路1號";
+var lateShare = "土地標示部 地號 0059-0000 面積 100平方公尺 所有權部 權利範圍 10000分之250 住址 臺北市信義區市府路1號 他項權利部 權利範圍 10000分之1";
 var late = Z.landRecord(lateShare);
-assert.strictEqual(late.parcels[0].shareValue, null);
+assert.strictEqual(late.parcels[0].shareText, "10000分之250");
+assert.ok(Math.abs(late.parcels[0].shareValue - 0.025) < 0.0001);
 assert.ok(late.clipped.indexOf("市府路") < 0);
+assert.ok(late.clipped.indexOf("10000分之1") < 0);
+
+var huaiSheng = [
+  "土地登記第一類謄本（所有權個人全部）",
+  "大安區懷生段三小段 0430-0001地號",
+  "列印時間：民國115年12月10日",
+  "********** 土地標示部 **********",
+  "登記日期：民國083年09月26日",
+  "面積：******695.00平方公尺",
+  "使用分區：（空白）",
+  "地上建物建號：共49棟",
+  "其他登記事項：分割自：430地號",
+  "因分割增加地號：430-4地號",
+  "因分割增加地號：430-6地號",
+  "********** 土地所有權部 **********",
+  "登記日期：民國100年01月01日",
+  "權利範圍：10000分之2",
+  "住址：臺北市某區某路1號",
+  "統一編號：A000000000",
+  "********** 他項權利部 **********",
+  "權利範圍：10000分之9",
+].join("\n");
+assert.strictEqual(Z.classifyTranscript(huaiSheng), "land");
+assert.strictEqual(Z.classifyTranscript("大安區懷生段三小段0430-0001地號\n面積695平方公尺\n地上建物建號共49棟"), "land");
+assert.strictEqual(Z.classifyTranscript("士地登記第一類謄本\n大安區懷生段三小段0430-0001地號\n地上建物建號共49棟"), "land");
+assert.strictEqual(Z.classifyTranscript("建物登記第二類謄本\n建物標示部\n建號01234-000\n建物門牌臺北市大安區復興南路一段100號"), "building");
+var hs = Z.landRecord(huaiSheng);
+assert.strictEqual(hs.parcels.length, 1);
+assert.strictEqual(hs.parcels[0].district, "大安區");
+assert.strictEqual(hs.parcels[0].main, "懷生");
+assert.strictEqual(hs.parcels[0].sub, "3");
+assert.strictEqual(hs.parcels[0].lotKey, "0430-0001");
+assert.strictEqual(hs.parcels[0].areaM2, 695);
+assert.strictEqual(hs.parcels[0].shareText, "10000分之2");
+assert.strictEqual(hs.parcels[0].ping, 0.04);
+assert.ok(hs.clipped.indexOf("某路") < 0);
+assert.ok(hs.clipped.indexOf("A000000000") < 0);
+assert.ok(hs.clipped.indexOf("10000分之9") < 0);
+var hsZone = lookup({ district: "大安區", main: "懷生", sub: "3", lot: { key: "0430-0001" } });
+assert.ok(hsZone.zones[0].indexOf("第參種商業區") >= 0, hsZone.zones[0]);
 
 var once = Z.mergeHoldings({ parcels: [], buildings: [] }, { parcels: holdings.parcels, building: rec.building });
 var twice = Z.mergeHoldings(once, { parcels: holdings.parcels, building: rec.building });
