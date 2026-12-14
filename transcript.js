@@ -25,7 +25,7 @@
   }
 
   function compact(s) {
-    return normalize(s).replace(/[\s\u00a0\u200b]+/g, "").replace(/[*＊]+/g, "");
+    return normalize(s).replace(/[\s\u00a0\u200b]+/g, "").replace(/[*＊※]+/g, "");
   }
 
   function isIntStr(s) {
@@ -171,7 +171,6 @@
 
   function parseCompleteDate(text) {
     var m = text.match(/建築完成日期[:：]?(?:中華)?(?:民.?國)?([0-9]{2,3})年([0-9]{1,2})月(?:([0-9]{1,2})日)?/);
-    if (!m) m = text.match(/(?:中華)?民國([0-9]{2,3})年([0-9]{1,2})月(?:([0-9]{1,2})日)?/);
     if (!m) return null;
     var roc = parseInt(m[1], 10);
     var month = parseInt(m[2], 10);
@@ -278,7 +277,8 @@
       var mainAreas = areasIn(mainChunk, true);
       if (mainAreas.found) mainM2 = mainAreas.main;
       if (mainM2 == null) {
-        var floorArea = text.match(/層次面積[^0-9]{0,16}([0-9]+(?:\.[0-9]+)?)平方公尺/);
+        var floorArea = text.match(/層次面積[^0-9]{0,16}([0-9]+\.[0-9]{2})/);
+        if (!floorArea) floorArea = text.match(/總面積[^0-9]{0,16}([0-9]+\.[0-9]{2})/);
         if (floorArea) mainM2 = parseNumber(floorArea[1]);
       }
 

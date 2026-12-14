@@ -232,14 +232,54 @@
     return out;
   }
 
-  function ocrTitleBand(canvas, cb) {
-    var y0 = Math.round(canvas.height * 0.05);
-    var y1 = Math.round(canvas.height * 0.16);
-    var band = cropBand(canvas, y0, y1);
-    var big = upscale(band, 2);
-    releaseCanvas(band);
-    return ocrCanvas(big, cb, "正在辨識標題…").then(function (text) {
-      releaseCanvas(big);
+  function dilateDark(canvas, radius) {
+    var ctx = canvas.getContext("2d", { willReadFrequently: true });
+    var w = canvas.width;
+    var h = canvas.height;
+    var img = ctx.getImageData(0, 0, w, h);
+    var src = img.data;
+    var dark = new Uint8Array(w * h);
+    var y;
+    var x;
+    var i;
+    var yy;
+    var xx;
+    var hit;
+    for (y = 0; y < h; y++) {
+      for (x = 0; x < w; x++) {
+        i = (y * w + x) * 4;
+        if (((src[i] * 77 + src[i + 1] * 150 + src[i + 2] * 29) >> 8) < 150) dark[y * w + x] = 1;
+      }
+    }
+    var out = ctx.createImageData(w, h);
+    var dest = out.data;
+    for (y = 0; y < h; y++) {
+      for (x = 0; x < w; x++) {
+        hit = 0;
+        for (yy = y - radius; yy <= y + radius && !hit; yy++) {
+          if (yy < 0 || yy >= h) continue;
+          for (xx = x - radius; xx <= x + radius; xx++) {
+            if (xx < 0 || xx >= w) continue;
+            if (dark[yy * w + xx]) { hit = 1; break; }
+          }
+        }
+        i = (y * w + x) * 4;
+        dest[i] = dest[i + 1] = dest[i + 2] = hit ? 0 : 255;
+        dest[i + 3] = 255;
+      }
+    }
+    ctx.putImageData(out, 0, 0);
+    return canvas;
+  }
+
+  function ocrPreparedBand(canvas, y0, y1, cb, label, doDilate) {
+    var band = cropBand(canvas, Math.round(canvas.height * y0), Math.round(canvas.height * y1));
+    var src = doDilate ? dilateDark(band, 2) : band;
+    if (src !== band) releaseCanvas(band);
+    var view = src.height < 160 ? upscale(src, 2) : src;
+    if (view !== src) releaseCanvas(src);
+    return ocrCanvas(view, cb, label).then(function (text) {
+      releaseCanvas(view);
       return text || "";
     });
   }
@@ -405,12 +445,27 @@
               return pdf.getPage(i).then(function (page) {
                 return renderPage(page).then(function (canvas) {
                   suppressStamp(canvas, true);
-                  var titlePromise = i === 1 ? ocrTitleBand(canvas, cb) : Promise.resolve("");
-                  return titlePromise.then(function (titleText) {
-                    return ocrPage(canvas, cb, "正在辨識第 " + i + "／" + n + " 頁…").then(function (pageResult) {
-                      return refineFields(canvas, pageResult.words, cb).then(function (extra) {
-                        releaseCanvas(canvas);
-                        ocrParts.push([titleText, pageResult.text || "", extra].filter(Boolean).join("\n"));
+                  if (i > 1) {
+                    releaseCanvas(canvas);
+                    return;
+                  }
+                  return ocrPreparedBand(canvas, 0.045, 0.082, cb, "正在辨識標題…", true).then(function (title) {
+                    var building = /建號|建物/.test(title);
+                    return ocrPreparedBand(canvas, 0.23, 0.32, cb, "正在辨識面積…", false).then(function (area) {
+                      return ocrPreparedBand(canvas, 0.45, 0.58, cb, "正在辨識權利範圍…", false).then(function (share) {
+                        var more = building
+                          ? ocrPreparedBand(canvas, 0.18, 0.36, cb, "正在辨識建物門牌…", false).then(function (upper) {
+                            return ocrPreparedBand(canvas, 0.34, 0.52, cb, "正在辨識建物面積…", false).then(function (lower) {
+                              return ocrPreparedBand(canvas, 0.52, 0.66, cb, "正在辨識所有權範圍…", false).then(function (own) {
+                                return [upper, lower, own].filter(Boolean).join("\n");
+                              });
+                            });
+                          })
+                          : Promise.resolve("");
+                        return more.then(function (mid) {
+                          releaseCanvas(canvas);
+                          ocrParts.push([title, area, share, mid].filter(Boolean).join("\n"));
+                        });
                       });
                     });
                   });

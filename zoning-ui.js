@@ -420,12 +420,15 @@
         title.className = "v";
         title.textContent = b.buildNo ? "建號 " + b.buildNo : "建號未讀到";
         card.appendChild(title);
+        if (!b.buildNo) addP(card, "callout warn", "建號沒讀清楚，請補上。不會猜一個建號。");
         var grid = document.createElement("div");
         grid.className = "tr-grid";
         grid.appendChild(labeled("門牌（建物門牌）", bindText(b, "address")));
         grid.appendChild(labeled("主建物（坪）", bindNum(b, "mainPing")));
         grid.appendChild(labeled("附屬建物（坪）", bindNum(b, "attachedPing")));
         grid.appendChild(labeled("共有部分×持分（坪）", bindNum(b, "commonSharePing")));
+        grid.appendChild(labeled("共有權利範圍", bindText(b, "commonShareText")));
+        grid.appendChild(labeled("所有權範圍", bindText(b, "ownerShareText")));
         grid.appendChild(labeled("權狀坪（不含車位）", bindNum(b, "totalPing")));
         grid.appendChild(labeled("車位（坪，不計入權狀）", bindNum(b, "parkingPing")));
         grid.appendChild(labeled("層次", bindText(b, "floor")));
@@ -459,8 +462,9 @@
     return node;
   }
 
-  function selectBox(current, options, onChange) {
+  function selectBox(current, options, onChange, highlight) {
     var sel = document.createElement("select");
+    if (highlight) sel.className = "need-edit";
     options.forEach(function (item) { sel.appendChild(option(item.value, item.label)); });
     if (current && !options.some(function (item) { return item.value === current; })) {
       sel.appendChild(option(current, current));
@@ -492,12 +496,13 @@
         if (index.districts[name]) districts.push({ value: name, label: name });
       });
     }
+    var sectionGap = !p.district || !p.main || p.sub == null || p.sub === "";
     grid.appendChild(labeled("行政區", selectBox(p.district || "", districts, function (value) {
       p.district = value;
       if (!index || !index.districts[value] || !index.districts[value][p.main]) p.main = "";
       p.sub = "";
       identityChanged(p);
-    })));
+    }, sectionGap)));
     var mains = [{ value: "", label: "請選擇" }];
     if (index && p.district && index.districts[p.district]) {
       Object.keys(index.districts[p.district]).sort(function (a, b) { return a.localeCompare(b, "zh-Hant"); }).forEach(function (name) {
@@ -508,7 +513,7 @@
       p.main = value;
       p.sub = "";
       identityChanged(p);
-    })));
+    }, sectionGap)));
     var subs = [{ value: "", label: "請選擇" }];
     if (index && p.district && p.main && index.districts[p.district] && index.districts[p.district][p.main]) {
       Object.keys(index.districts[p.district][p.main]).sort(subSort).forEach(function (sub) {
@@ -518,12 +523,13 @@
     grid.appendChild(labeled("小段", selectBox(p.sub == null ? "" : String(p.sub), subs, function (value) {
       p.sub = value;
       identityChanged(p);
-    })));
+    }, sectionGap)));
     var lot = document.createElement("input");
     lot.type = "text";
     lot.inputMode = "numeric";
     lot.autocomplete = "off";
     lot.value = p.lotKey || "";
+    if (!p.lotKey || p.lotUncertain) lot.className = "need-edit";
     lot.addEventListener("change", function () {
       var key = Z().parcelKeyFromInput(lot.value);
       if (!key) {
@@ -552,6 +558,7 @@
     var input = document.createElement("input");
     input.type = "text";
     input.value = obj[key] == null ? "" : String(obj[key]);
+    if ((key === "address" || key === "commonShareText" || key === "ownerShareText") && !obj[key]) input.className = "need-edit";
     input.addEventListener("input", function () {
       obj[key] = input.value.trim();
       markDirty();
@@ -564,6 +571,8 @@
     input.type = "text";
     input.inputMode = "decimal";
     input.value = obj[key] == null ? "" : String(obj[key]);
+    if (key === "areaM2" && (obj[key] == null || obj.areaUncertain)) input.className = "need-edit";
+    if ((key === "mainPing" || key === "attachedPing" || key === "commonSharePing") && (obj[key] == null || obj[key] === "")) input.className = "need-edit";
     input.addEventListener("input", function () {
       obj[key] = numOrNull(input.value);
       if (after) after();
@@ -576,6 +585,7 @@
     var input = document.createElement("input");
     input.type = "text";
     input.value = p.shareText || "";
+    if (!p.shareText || p.shareUncertain) input.className = "need-edit";
     input.placeholder = "例如 10000分之250 或 全部";
     input.addEventListener("input", function () {
       var share = Z().shareInfo(input.value);

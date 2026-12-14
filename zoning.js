@@ -20,7 +20,7 @@
   function compact(s) {
     return normalize(s)
       .replace(/[\s\u00a0\u200b:：,，。、]+/g, "")
-      .replace(/[*＊]+/g, "")
+      .replace(/[*＊※]+/g, "")
       .replace(/\.(?![0-9])/g, "");
   }
 
@@ -315,18 +315,15 @@
 
   function areaIn(chunk) {
     if (!chunk) return null;
-    var patterns = [
-      /[面而][積績][^0-9]{0,16}([0-9]+(?:\.[0-9]+)?)/,
-      /([0-9]+(?:\.[0-9]+)?)(?:平方公尺|平方米|平方公|㎡|m2|m²)/,
-      /([0-9]+(?:\.[0-9]+)?)平[^0-9]{0,4}方公尺/,
-    ];
-    var i;
-    var m;
-    for (i = 0; i < patterns.length; i++) {
-      m = chunk.match(patterns[i]);
-      if (!m) continue;
-      var n = Number(m[1]);
-      if (isFinite(n) && n > 0 && n < 1000000) return n;
+    var labeled = chunk.match(/[面而][積績][^0-9]{0,24}([0-9]+\.[0-9]{2})/);
+    if (labeled) return Number(labeled[1]);
+    labeled = chunk.match(/[面而][積績][^0-9]{0,4}([0-9]+(?:\.[0-9]+)?)(?=平方公尺|平方米|㎡|$)/);
+    if (labeled) return Number(labeled[1]);
+    var decimals = chunk.match(/([0-9]+\.[0-9]{2})平方公尺/g);
+    if (decimals && decimals.length === 1) {
+      var only = decimals[0].match(/([0-9]+\.[0-9]{2})/);
+      var n = Number(only[1]);
+      if (n > 0 && n < 5000) return n;
     }
     return null;
   }
@@ -374,6 +371,15 @@
     if (!found.length) {
       re = /段(?:[0-9一二三四五六七八九十]+小段|小段[0-9一二三四五六七八九十]+|重劃[0-9一二三四五六七八九十]+小段)?([0-9]{3,4})-([0-9]{3,4})/g;
       while ((m = re.exec(text))) add(m.index, m.index + m[0].length, m[1], m[2]);
+    }
+    re = /([0-9]{4})-([0-9]{4,8})/g;
+    while ((m = re.exec(text))) {
+      var child = m[2];
+      if (child.length > 4) {
+        if (!/^0+$/.test(child.slice(0, child.length - 4))) continue;
+        child = child.slice(-4);
+      }
+      add(m.index, m.index + m[0].length, m[1], child, child === "0000");
     }
     found.sort(function (a, b) { return a.index - b.index; });
     return found;
@@ -531,14 +537,17 @@
     var denoms = ["1000000", "100000", "10000", "1000"];
     var digits = m[1];
     var i;
-    if (/^0{3,5}$/.test(digits)) return shareInfo("1" + digits + "分之" + String(parseInt(m[2], 10)));
+    if (/^0{3,5}$/.test(digits)) digits = "1" + digits;
     for (i = 0; i < denoms.length; i++) {
       var den = denoms[i];
       if (digits.slice(-den.length) !== den) continue;
       if (digits.length - den.length > 2) continue;
-      return shareInfo(den + "分之" + String(parseInt(m[2], 10)));
+      var num = String(parseInt(m[2], 10));
+      if (den === "10000" && num.length > 3) return null;
+      if (den !== "10000" && den !== "1000") return null;
+      return shareInfo(den + "分之" + num);
     }
-    return info;
+    return null;
   }
 
   function ownershipShare(raw) {
@@ -558,7 +567,7 @@
     if (hist > 0 && (endPos < 0 || hist < endPos)) endPos = hist;
     if (endPos > 0) rest = rest.slice(0, endPos);
     var t = compact(rest);
-    var re = /權利範圍(全部|所有權全部|[0-9]+分之[0-9]+|[0-9]+(?:\.[0-9]+)?\/[0-9]+(?:\.[0-9]+)?)/g;
+    var re = /權利範圍[^0-9全]{0,12}(全部|所有權全部|[0-9]+分之[0-9]+|[0-9]+(?:\.[0-9]+)?\/[0-9]+(?:\.[0-9]+)?)/g;
     var m = re.exec(t);
     if (!m) return null;
     return canonicalShare(m[1]);
@@ -582,6 +591,14 @@
   }
 
   function parseBuildingId(text) {
+    var commonAt = text.search(/共有部分/);
+    var headEnd = commonAt >= 0 ? commonAt : Math.min(text.length, 180);
+    var early = text.slice(0, headEnd).match(/([0-9]{4,5})-([0-9]{3})/);
+    if (early) {
+      var ea = padN(early[1], 5);
+      var eb = padN(early[2], 3);
+      if (ea && eb) return { buildNo: ea + "-" + eb, index: early.index };
+    }
     var candidates = [];
     var re = /建號([0-9]{1,5})-([0-9]{1,3})/g;
     var m;
@@ -589,7 +606,6 @@
     re = /([0-9]{3,5})-([0-9]{3})建號/g;
     while ((m = re.exec(text))) candidates.push({ index: m.index, a: m[1], b: m[2] });
     candidates.sort(function (x, y) { return x.index - y.index; });
-    var commonAt = text.search(/共有部分/);
     var i;
     function pack(item) {
       var a = padN(item.a, 5);
@@ -757,7 +773,9 @@
   function buildingRecord(raw) {
     var clipped = clipMarkSection(raw, "building");
     var text = compact(headerText(raw) + "\n" + clipped);
-    var parsed = root.Transcript && root.Transcript.parseTranscript ? root.Transcript.parseTranscript(clipped) : null;
+    var parsed = root.Transcript && root.Transcript.parseTranscript ? root.Transcript.parseTranscript(text) : null;
+    var ownerShareText = null;
+    if (/權利範圍.{0,8}全部/.test(text)) ownerShareText = "全部";
     var bid = text ? parseBuildingId(text) : null;
     var sections = text ? findSections(text) : [];
     var anchor = bid ? bid.index : 0;
@@ -776,6 +794,7 @@
         attachedPing: parsed ? parsed.attachedPing : null,
         commonSharePing: parsed ? parsed.commonSharePing : null,
         commonShareText: parsed ? parsed.commonShareText : null,
+        ownerShareText: ownerShareText,
         totalPing: parsed ? parsed.totalPing : null,
         parkingM2: parsed ? parsed.parkingM2 : null,
         parkingPing: parsed ? parsed.parkingPing : null,
@@ -922,6 +941,47 @@
     return snapName(name, sub, index);
   }
 
+  function snapPrefix(name, sub, index) {
+    if (!name || name.length < 2) return { matched: false };
+    var catalog = sectionCatalog(index);
+    var hits = [];
+    var i;
+    for (i = 0; i < catalog.length; i++) {
+      if (catalog[i].main.charAt(0) === name.charAt(0) && catalog[i].main.length === name.length) hits.push(catalog[i]);
+    }
+    if (hits.length !== 1) return { matched: false };
+    return finishSnap(hits[0], sub, true, 0.8, name);
+  }
+
+  function isDistrictStem(main) {
+    var i;
+    for (i = 0; i < DISTRICTS.length; i++) {
+      if (DISTRICTS[i].slice(0, -1) === main) return true;
+    }
+    return false;
+  }
+
+  function snapWindows(text, sub, index) {
+    var best = null;
+    var i;
+    for (i = 0; i + 1 < text.length; i++) {
+      var pair = text.substr(i, 2);
+      if (!/^[\u4e00-\u9fff]{2}$/.test(pair)) continue;
+      var hit = snapName(pair, sub, index);
+      if (!hit.matched) hit = snapPrefix(pair, sub, index);
+      if (!hit.matched || !hit.main) continue;
+      if (isDistrictStem(hit.main)) continue;
+      if (!best || (hit.score || 0) > (best.score || 0)) best = hit;
+    }
+    return best;
+  }
+
+  function subFromXiao(text) {
+    var m = String(text || "").match(/([一二三四五六七八九十])小/);
+    if (!m) return null;
+    return String(subToKey(m[1]));
+  }
+
   function applySnap(parcel, index) {
     if (!parcel) return parcel;
     if (!parcel.main) {
@@ -1011,7 +1071,22 @@
       parcel.lotUncertain = !!chosen.uncertain;
     }
     applyShareAndArea(parcel, area != null ? area : parcel.areaM2, share);
-    if (index) applySnap(parcel, index);
+    if (area == null) parcel.areaUncertain = true;
+    if (!parcel.shareText) parcel.shareUncertain = true;
+    if (index) {
+      applySnap(parcel, index);
+      var hinted = snapWindows(head, parcel.sub, index);
+      if (hinted && hinted.main && (parcel.sectionUncertain || !parcel.main || isDistrictStem(parcel.main))) {
+        if (hinted.main !== parcel.main) parcel.sectionFrom = hinted.from || parcel.main;
+        parcel.main = hinted.main;
+        if (hinted.district) parcel.district = hinted.district;
+        parcel.sectionCorrected = true;
+        parcel.sectionUncertain = false;
+      }
+    }
+    var xiao = subFromXiao(head) || subFromXiao(compact(raw));
+    if (xiao) parcel.sub = xiao;
+    if (!parcel.main || parcel.sub == null || parcel.sub === "") parcel.sectionUncertain = true;
     return { parcels: [parcel], building: null, clipped: clipped, district: parcel.district };
   }
 
