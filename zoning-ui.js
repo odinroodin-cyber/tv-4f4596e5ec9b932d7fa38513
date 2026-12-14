@@ -13,6 +13,7 @@
   var bldgGen = 0;
   var landNotices = [];
   var bldgNotices = [];
+  var landChain = Promise.resolve();
   var session = false;
   var applied = false;
   var appliedNote = "";
@@ -374,6 +375,10 @@
         title.className = "v";
         title.textContent = Z().parcelLabel(p);
         card.appendChild(title);
+        if (p.sectionFrom) addP(card, "muted", "段名已對照清單：" + p.sectionFrom + "段 → " + Z().sectionLabel(p.main, p.sub == null ? "0" : p.sub) + (p.district ? "（" + p.district + "）" : "") + "。");
+        if (p.sectionUncertain) addP(card, "callout warn", "段名不確定，請從下面改選。沒有把握就不會猜。");
+        if (p.lotWarning) addP(card, "callout warn", p.lotWarning);
+        card.appendChild(identityGrid(p));
         var grid = document.createElement("div");
         grid.className = "tr-grid";
         grid.appendChild(labeled("面積（平方公尺）", bindNum(p, "areaM2", function () { recomputeParcel(p, card); })));
@@ -444,6 +449,93 @@
     }
     writeTotals();
     renderStatus();
+  }
+
+  function option(value, label) {
+    var node = document.createElement("option");
+    node.value = value;
+    node.textContent = label;
+    return node;
+  }
+
+  function selectBox(current, options, onChange) {
+    var sel = document.createElement("select");
+    options.forEach(function (item) { sel.appendChild(option(item.value, item.label)); });
+    if (current && !options.some(function (item) { return item.value === current; })) {
+      sel.appendChild(option(current, current));
+    }
+    sel.value = current || "";
+    sel.addEventListener("change", function () { onChange(sel.value); });
+    return sel;
+  }
+
+  function identityChanged(p) {
+    p.sectionUncertain = false;
+    p.sectionFrom = "";
+    p.sectionCorrected = false;
+    p.lotUncertain = false;
+    p.lotWarning = "";
+    p.zones = null;
+    p.zoneStatus = "";
+    markDirty();
+    renderBook();
+    refreshZones();
+  }
+
+  function identityGrid(p) {
+    var grid = document.createElement("div");
+    grid.className = "tr-grid";
+    var districts = [{ value: "", label: "請選擇" }];
+    if (index && index.districts) {
+      Z().DISTRICTS.forEach(function (name) {
+        if (index.districts[name]) districts.push({ value: name, label: name });
+      });
+    }
+    grid.appendChild(labeled("行政區", selectBox(p.district || "", districts, function (value) {
+      p.district = value;
+      if (!index || !index.districts[value] || !index.districts[value][p.main]) p.main = "";
+      p.sub = "";
+      identityChanged(p);
+    })));
+    var mains = [{ value: "", label: "請選擇" }];
+    if (index && p.district && index.districts[p.district]) {
+      Object.keys(index.districts[p.district]).sort(function (a, b) { return a.localeCompare(b, "zh-Hant"); }).forEach(function (name) {
+        mains.push({ value: name, label: Z().mainLabel(name) });
+      });
+    }
+    grid.appendChild(labeled("段", selectBox(p.main || "", mains, function (value) {
+      p.main = value;
+      p.sub = "";
+      identityChanged(p);
+    })));
+    var subs = [{ value: "", label: "請選擇" }];
+    if (index && p.district && p.main && index.districts[p.district] && index.districts[p.district][p.main]) {
+      Object.keys(index.districts[p.district][p.main]).sort(subSort).forEach(function (sub) {
+        subs.push({ value: sub, label: Z().subLabel(sub) });
+      });
+    }
+    grid.appendChild(labeled("小段", selectBox(p.sub == null ? "" : String(p.sub), subs, function (value) {
+      p.sub = value;
+      identityChanged(p);
+    })));
+    var lot = document.createElement("input");
+    lot.type = "text";
+    lot.inputMode = "numeric";
+    lot.autocomplete = "off";
+    lot.value = p.lotKey || "";
+    lot.addEventListener("change", function () {
+      var key = Z().parcelKeyFromInput(lot.value);
+      if (!key) {
+        p.lotWarning = "地號請寫成母號-子號，例如 0430-0001。";
+        p.lotUncertain = true;
+        renderBook();
+        return;
+      }
+      p.lotKey = key;
+      identityChanged(p);
+    });
+    grid.appendChild(labeled("地號", lot));
+    return grid;
   }
 
   function labeled(title, input) {
@@ -558,21 +650,26 @@
         if (!landGen) landGen = 1;
         else dropSide("land", landGen);
       }
-      var land = Z().landRecord(raw);
-      if (el("land-raw")) el("land-raw").value = land.clipped || "";
-      land.parcels.forEach(function (p) {
-        p.gen = landGen;
-        p.side = "land";
-        p.zones = null;
-        p.zoneStatus = "";
+      var gen = landGen;
+      landChain = landChain.then(function () {
+        return ensureIndex().catch(function () { return null; });
+      }).then(function (idx) {
+        var land = Z().landRecord(raw, idx);
+        if (el("land-raw")) el("land-raw").value = land.clipped || "";
+        land.parcels.forEach(function (p) {
+          p.gen = gen;
+          p.side = "land";
+          p.zones = null;
+          p.zoneStatus = "";
+        });
+        var merged = Z().mergeHoldings(book, { parcels: land.parcels, building: null });
+        book.parcels = merged.parcels;
+        landNotices = merged.skippedParcels.map(function () { return "這筆已讀過，未重複加入。地號若兩次讀得不一樣，請在清單裡改。"; });
+        if (!land.parcels.length) landNotices.push("土地標示部裡沒有讀到地號。請核對文字，或手動加入。不會猜測。");
+        renderBook();
+        refreshZones();
+        markDirty();
       });
-      var merged = Z().mergeHoldings(book, { parcels: land.parcels, building: null });
-      book.parcels = merged.parcels;
-      landNotices = merged.skippedParcels.map(function (p) { return "這筆已讀過，未重複加入：" + Z().parcelLabel(p); });
-      if (!land.parcels.length) landNotices.push("土地標示部裡沒有讀到地號。請核對文字，或手動加入。不會猜測。");
-      renderBook();
-      refreshZones();
-      markDirty();
       return { notices: landNotices.slice() };
     }
     if (mode === "upload") bldgGen += 1;

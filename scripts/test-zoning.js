@@ -176,6 +176,79 @@ assert.ok(hs.clipped.indexOf("10000分之9") < 0);
 var hsZone = lookup({ district: "大安區", main: "懷生", sub: "3", lot: { key: "0430-0001" } });
 assert.ok(hsZone.zones[0].indexOf("第參種商業區") >= 0, hsZone.zones[0]);
 
+var snapped = Z.snapSection("人壞", "3", index);
+assert.strictEqual(snapped.district, "大安區");
+assert.strictEqual(snapped.main, "懷生");
+assert.strictEqual(snapped.sub, "3");
+assert.strictEqual(snapped.snapped, true);
+var exactSection = Z.snapSection("懷生", "3", index);
+assert.strictEqual(exactSection.main, "懷生");
+assert.strictEqual(exactSection.snapped, false);
+assert.strictEqual(exactSection.district, "大安區");
+var ambiguousName = Z.snapSection("仁壞", "3", index);
+assert.strictEqual(ambiguousName.uncertain, true);
+assert.strictEqual(ambiguousName.matched, false);
+var unknownName = Z.snapSection("某某", "3", index);
+assert.strictEqual(unknownName.uncertain, true);
+assert.strictEqual(unknownName.matched, false);
+
+var zeroChild = [
+  "土地登記謄本",
+  "大安區懷生段三小段 0430-0000地號",
+  "土地標示部",
+  "地號0430-0001",
+  "面積695㎡",
+].join("\n");
+var zeroRec = Z.landRecord(zeroChild, index);
+assert.strictEqual(zeroRec.parcels.length, 1);
+assert.strictEqual(zeroRec.parcels[0].lotKey, "0430-0001");
+assert.strictEqual(zeroRec.parcels[0].areaM2, 695);
+assert.ok(zeroRec.parcels[0].lotWarning.indexOf("0430-0001") >= 0);
+assert.ok(!zeroRec.parcels[0].lotUncertain);
+
+var splitChild = [
+  "土地登記謄本",
+  "大安區懷生段三小段 0430-0001地號",
+  "土地標示部",
+  "地號0430-0002",
+  "面績695.00平方米",
+].join("\n");
+var splitRec = Z.landRecord(splitChild, index);
+assert.strictEqual(splitRec.parcels[0].lotKey, "0430-0001");
+assert.strictEqual(splitRec.parcels[0].lotUncertain, true);
+assert.strictEqual(splitRec.parcels[0].areaM2, 695);
+
+var garbageSection = [
+  "土地登記謄本",
+  "人壞段三小段 0430-0002地號",
+  "土地標示部",
+  "地號0430-0002",
+  "面積695",
+].join("\n");
+var garbageRec = Z.landRecord(garbageSection, index);
+assert.strictEqual(garbageRec.parcels[0].district, "大安區");
+assert.strictEqual(garbageRec.parcels[0].main, "懷生");
+assert.strictEqual(garbageRec.parcels[0].sub, "3");
+assert.strictEqual(garbageRec.parcels[0].sectionFrom, "人壞");
+assert.strictEqual(garbageRec.parcels[0].areaM2, 695);
+
+garbageRec.parcels[0].areaM2 = null;
+var folded = Z.mergeHoldings({ parcels: zeroRec.parcels, buildings: [] }, { parcels: garbageRec.parcels });
+assert.strictEqual(folded.parcels.length, 1);
+assert.strictEqual(folded.parcels[0].lotKey, "0430-0001");
+assert.strictEqual(folded.parcels[0].areaM2, 695);
+assert.strictEqual(folded.skippedParcels.length, 1);
+
+var separate = Z.mergeHoldings(
+  { parcels: [{ district: "大安區", main: "懷生", sub: "3", lotKey: "0430-0001", areaM2: 695 }], buildings: [] },
+  { parcels: [{ district: "大安區", main: "懷生", sub: "3", lotKey: "0430-0002", areaM2: 100 }] }
+);
+assert.strictEqual(separate.parcels.length, 2);
+
+var bareChild = Z.landRecord("土地標示部\n大安區大安段一小段\n地號0059號\n面積100平方公尺\n");
+assert.strictEqual(bareChild.parcels[0].lotKey, "0059-0000");
+assert.strictEqual(bareChild.parcels[0].lotUncertain, true);
+
 var once = Z.mergeHoldings({ parcels: [], buildings: [] }, { parcels: holdings.parcels, building: rec.building });
 var twice = Z.mergeHoldings(once, { parcels: holdings.parcels, building: rec.building });
 assert.strictEqual(twice.parcels.length, 1);

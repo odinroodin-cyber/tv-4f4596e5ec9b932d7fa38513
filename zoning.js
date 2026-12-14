@@ -95,7 +95,8 @@
   function isRoadSection(name, nameIndex, text) {
     if (!name) return true;
     if (/^[0-9一二三四五六七八九十]+$/.test(name)) return true;
-    var prev = nameIndex > 0 ? text.charAt(nameIndex - 1) : "";
+    if (nameIndex <= 0) return false;
+    var prev = text.charAt(nameIndex - 1);
     return "路街道".indexOf(prev) >= 0;
   }
 
@@ -132,7 +133,7 @@
 
   function findSections(text) {
     var distAlt = DISTRICTS.join("|");
-    var name = "(?:(?![路街道巷弄號市區段])[\\u4e00-\\u9fff]){2,8}";
+    var name = "(?:(?![路街道巷弄號市區段])[\\u4e00-\\u9fff]){2,3}";
     var subNum = "[0-9一二三四五六七八九十]+";
     var re = new RegExp(
       "(" + distAlt + ")?(" + name + ")段(?:(" + subNum + ")小段|小段(" + subNum + ")|(重劃" + subNum + ")小段)?",
@@ -313,11 +314,20 @@
 
   function areaIn(chunk) {
     if (!chunk) return null;
-    var m = chunk.match(/面積([0-9]+(?:\.[0-9]+)?)平方公尺/);
-    if (!m) m = chunk.match(/([0-9]+(?:\.[0-9]+)?)平方公尺/);
-    if (!m) return null;
-    var n = Number(m[1]);
-    return isFinite(n) ? n : null;
+    var patterns = [
+      /[面而][積績][^0-9]{0,16}([0-9]+(?:\.[0-9]+)?)/,
+      /([0-9]+(?:\.[0-9]+)?)(?:平方公尺|平方米|平方公|㎡|m2|m²)/,
+      /([0-9]+(?:\.[0-9]+)?)平[^0-9]{0,4}方公尺/,
+    ];
+    var i;
+    var m;
+    for (i = 0; i < patterns.length; i++) {
+      m = chunk.match(patterns[i]);
+      if (!m) continue;
+      var n = Number(m[1]);
+      if (isFinite(n) && n > 0 && n < 1000000) return n;
+    }
+    return null;
   }
 
   function shareIn(chunk) {
@@ -332,7 +342,7 @@
   function lotMatches(text) {
     text = String(text || "").replace(/[oO○〇]/g, "0");
     var found = [];
-    function add(index, end, mother, child) {
+    function add(index, end, mother, child, weak) {
       var key = parcelKey(mother, child);
       if (!key) return;
       for (var i = 0; i < found.length; i++) {
@@ -344,6 +354,7 @@
         key: key,
         mother: String(parseInt(mother, 10)),
         child: String(parseInt(child, 10)),
+        weak: !!weak,
       });
     }
     var re = /地號([0-9]{1,4})[-之]([0-9]{1,4})/g;
@@ -357,7 +368,7 @@
     }
     if (!found.length) {
       re = /地號([0-9]{1,4})號/g;
-      while ((m = re.exec(text))) add(m.index, m.index + m[0].length, m[1], "0");
+      while ((m = re.exec(text))) add(m.index, m.index + m[0].length, m[1], "0", true);
     }
     if (!found.length) {
       re = /段(?:[0-9一二三四五六七八九十]+小段|小段[0-9一二三四五六七八九十]+|重劃[0-9一二三四五六七八九十]+小段)?([0-9]{3,4})-([0-9]{3,4})/g;
@@ -663,6 +674,61 @@
     return { sum: n ? Math.round(sum * 100) / 100 : null, n: n, missing: missing };
   }
 
+  function lotMother(key) {
+    return String(key || "").split("-")[0];
+  }
+
+  function lotChild(key) {
+    var parts = String(key || "").split("-");
+    return parts.length > 1 ? parts[1] : "";
+  }
+
+  function nearChild(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    var diff = 0;
+    var i;
+    for (i = 0; i < a.length; i++) if (a.charAt(i) !== b.charAt(i)) diff += 1;
+    return diff <= 1;
+  }
+
+  function sameReading(a, b) {
+    if (!a || !b) return false;
+    if (parcelId(a) === parcelId(b)) return true;
+    if (!a.main || a.main !== b.main) return false;
+    if (String(a.sub == null ? "" : a.sub) !== String(b.sub == null ? "" : b.sub)) return false;
+    if (a.district && b.district && a.district !== b.district) return false;
+    if (!a.lotKey || lotMother(a.lotKey) !== lotMother(b.lotKey)) return false;
+    if (a.lotKey === b.lotKey) return true;
+    var incomingWeak = b.areaM2 == null || b.sectionUncertain || b.lotUncertain || b.sectionCorrected;
+    var existingWeak = a.areaM2 == null || a.sectionUncertain || a.lotUncertain;
+    if (!incomingWeak && !existingWeak) return false;
+    return nearChild(lotChild(a.lotKey), lotChild(b.lotKey)) || lotChild(a.lotKey) === "0000" || lotChild(b.lotKey) === "0000";
+  }
+
+  function foldParcel(keep, extra) {
+    var before = keep.lotKey;
+    var keepChild = lotChild(keep.lotKey);
+    var extraChild = lotChild(extra.lotKey);
+    if (keep.lotKey !== extra.lotKey) {
+      var preferExtra = (keepChild === "0000" && extraChild !== "0000")
+        || (keep.areaM2 == null && extra.areaM2 != null && extraChild !== "0000")
+        || (keep.lotUncertain && !extra.lotUncertain && extraChild !== "0000");
+      if (preferExtra) keep.lotKey = extra.lotKey;
+      keep.lotUncertain = true;
+      keep.lotWarning = "地號分號兩次讀到的不一樣（" + before + "、" + extra.lotKey + "），已先用 " + keep.lotKey + "。請核對。";
+      keep.zones = null;
+      keep.zoneStatus = "";
+    }
+    if (keep.areaM2 == null && extra.areaM2 != null) keep.areaM2 = extra.areaM2;
+    if (keep.shareValue == null && extra.shareValue != null) {
+      keep.shareText = extra.shareText;
+      keep.shareValue = extra.shareValue;
+    }
+    if (!keep.district && extra.district) keep.district = extra.district;
+    if (keep.main && extra.sectionFrom && !keep.sectionFrom) keep.sectionFrom = extra.sectionFrom;
+    if (keep.areaM2 != null && keep.shareValue != null) keep.ping = toPing(keep.areaM2 * keep.shareValue);
+  }
+
   function mergeHoldings(state, incoming) {
     var parcels = (state.parcels || []).slice();
     var buildings = (state.buildings || []).slice();
@@ -671,11 +737,16 @@
     var fresh = collapseParcels(incoming.parcels || []);
     var i;
     for (i = 0; i < fresh.length; i++) {
-      var id = parcelId(fresh[i]);
-      var exists = false;
-      for (var p = 0; p < parcels.length; p++) if (parcelId(parcels[p]) === id) exists = true;
-      if (exists) skippedParcels.push(fresh[i]);
-      else parcels.push(fresh[i]);
+      var incomingParcel = fresh[i];
+      var folded = false;
+      for (var p = 0; p < parcels.length; p++) {
+        if (!sameReading(parcels[p], incomingParcel)) continue;
+        if (parcelId(parcels[p]) !== parcelId(incomingParcel)) foldParcel(parcels[p], incomingParcel);
+        skippedParcels.push(incomingParcel);
+        folded = true;
+        break;
+      }
+      if (!folded) parcels.push(incomingParcel);
     }
     if (incoming.building) {
       var dup = false;
@@ -724,6 +795,197 @@
     };
   }
 
+  var LOOKALIKE = [
+    ["懷", "壞", 0.92], ["懷", "懐", 0.95], ["懷", "怀", 0.75],
+    ["生", "主", 0.5], ["生", "牛", 0.45],
+    ["人", "入", 0.7], ["人", "仁", 0.62], ["人", "八", 0.4],
+    ["大", "太", 0.72], ["土", "士", 0.78], ["日", "曰", 0.82],
+    ["己", "已", 0.85], ["己", "巳", 0.8], ["已", "巳", 0.8],
+    ["未", "末", 0.72], ["木", "本", 0.55], ["王", "玉", 0.5],
+    ["力", "刀", 0.62], ["天", "夫", 0.5], ["安", "女", 0.35],
+    ["文", "交", 0.45], ["東", "束", 0.55], ["石", "右", 0.6], ["金", "全", 0.45],
+  ];
+
+  function charSim(a, b) {
+    if (a === b) return 1;
+    var best = 0;
+    var i;
+    for (i = 0; i < LOOKALIKE.length; i++) {
+      var pair = LOOKALIKE[i];
+      if ((pair[0] === a && pair[1] === b) || (pair[0] === b && pair[1] === a)) best = Math.max(best, pair[2]);
+    }
+    return best;
+  }
+
+  function assignScore(x, y) {
+    var n = x.length;
+    var used = [];
+    function walk(i) {
+      if (i === n) return 0;
+      var best = -1;
+      var j;
+      for (j = 0; j < n; j++) {
+        if (used[j]) continue;
+        used[j] = 1;
+        var score = charSim(x.charAt(i), y.charAt(j)) + walk(i + 1);
+        if (score > best) best = score;
+        used[j] = 0;
+      }
+      return best;
+    }
+    return n ? walk(0) / n : 0;
+  }
+
+  function nameScore(a, b) {
+    if (a === b) return 1;
+    if (!a || !b || Math.abs(a.length - b.length) > 1) return 0;
+    if (a.length !== b.length && Math.min(a.length, b.length) < 2) return 0;
+    if (a.length === b.length) return assignScore(a, b);
+    var longer = a.length > b.length ? a : b;
+    var shorter = a.length > b.length ? b : a;
+    var best = 0;
+    var i;
+    for (i = 0; i < longer.length; i++) {
+      var cut = longer.slice(0, i) + longer.slice(i + 1);
+      var score = assignScore(shorter, cut) * 0.85;
+      if (score > best) best = score;
+    }
+    return best;
+  }
+
+  function sectionCatalog(index) {
+    var out = [];
+    if (!index || !index.districts) return out;
+    Object.keys(index.districts).forEach(function (district) {
+      var mains = index.districts[district];
+      Object.keys(mains).forEach(function (main) {
+        out.push({ district: district, main: main, subs: Object.keys(mains[main]) });
+      });
+    });
+    return out;
+  }
+
+  function finishSnap(item, sub, snapped, score, from) {
+    var subKey = sub == null || sub === "" ? null : String(sub);
+    var subUncertain = !!(subKey != null && item.subs.indexOf(subKey) < 0);
+    return {
+      district: item.district,
+      main: item.main,
+      sub: subKey,
+      matched: true,
+      snapped: !!snapped,
+      uncertain: false,
+      subUncertain: subUncertain,
+      score: score == null ? 1 : score,
+      from: from || item.main,
+    };
+  }
+
+  function snapName(name, sub, index) {
+    var catalog = sectionCatalog(index);
+    if (!name || !catalog.length) {
+      return { main: name, sub: sub, district: null, matched: false, uncertain: true, snapped: false, score: 0 };
+    }
+    var i;
+    for (i = 0; i < catalog.length; i++) {
+      if (catalog[i].main === name) return finishSnap(catalog[i], sub, false, 1, name);
+    }
+    var scored = [];
+    for (i = 0; i < catalog.length; i++) {
+      var score = nameScore(name, catalog[i].main);
+      if (score >= 0.42) scored.push({ item: catalog[i], score: score });
+    }
+    scored.sort(function (a, b) { return b.score - a.score; });
+    if (!scored.length || scored[0].score < 0.45) {
+      return { main: name, sub: sub, district: null, matched: false, uncertain: true, snapped: false, score: scored.length ? scored[0].score : 0 };
+    }
+    if (scored[1] && scored[0].score - scored[1].score < 0.12) {
+      return {
+        main: name,
+        sub: sub,
+        district: null,
+        matched: false,
+        uncertain: true,
+        snapped: false,
+        score: scored[0].score,
+        candidates: [scored[0].item.main, scored[1].item.main],
+      };
+    }
+    return finishSnap(scored[0].item, sub, true, scored[0].score, name);
+  }
+
+  function snapSection(main, sub, index) {
+    var name = String(main || "").replace(/段$/, "");
+    var tries = [name];
+    if (name.length > 2) tries.push(name.slice(-2));
+    if (name.length > 3) tries.push(name.slice(-3));
+    var i;
+    var best = null;
+    for (i = 0; i < tries.length; i++) {
+      var hit = snapName(tries[i], sub, index);
+      if (hit.matched && !hit.snapped) return hit;
+      if (hit.matched && hit.snapped && (!best || hit.score > best.score)) best = hit;
+    }
+    if (best) return best;
+    return snapName(name, sub, index);
+  }
+
+  function applySnap(parcel, index) {
+    if (!parcel) return parcel;
+    if (!parcel.main) {
+      parcel.sectionUncertain = true;
+      return parcel;
+    }
+    var snap = snapSection(parcel.main, parcel.sub, index);
+    if (snap.matched && snap.main) {
+      if (snap.main !== parcel.main) {
+        parcel.sectionFrom = snap.from && snap.from !== snap.main ? snap.from : parcel.main;
+        parcel.sectionCorrected = true;
+      }
+      parcel.main = snap.main;
+      if (snap.district) parcel.district = snap.district;
+      if (snap.sub != null) parcel.sub = snap.sub;
+      if (snap.subUncertain) parcel.sectionUncertain = true;
+    } else if (snap.uncertain) {
+      parcel.sectionUncertain = true;
+      parcel.sectionCandidates = snap.candidates || [];
+    }
+    return parcel;
+  }
+
+  function lotSides(titleKey, bodyKey, used) {
+    return "標題地號 " + titleKey + " 和標示部地號 " + bodyKey + " 不一致，已採用 " + used + "。請核對。";
+  }
+
+  function chooseLot(titleLots, bodyLots) {
+    function strong(list) {
+      var out = [];
+      var i;
+      for (i = 0; i < list.length; i++) if (!list[i].weak) out.push(list[i]);
+      return out;
+    }
+    var title = strong(titleLots)[0] || null;
+    var body = strong(bodyLots)[0] || null;
+    if (!title && !body) {
+      title = titleLots[0] || null;
+      body = bodyLots[0] || null;
+    }
+    if (title && body && title.key === body.key && !title.weak && !body.weak) {
+      return { key: title.key, warning: "", uncertain: false };
+    }
+    if (title && body && title.key.slice(0, 4) === body.key.slice(0, 4)) {
+      var titleZero = /0000$/.test(title.key);
+      var bodyZero = /0000$/.test(body.key);
+      if (titleZero && !bodyZero) return { key: body.key, warning: lotSides(title.key, body.key, body.key), uncertain: false };
+      if (bodyZero && !titleZero) return { key: title.key, warning: lotSides(title.key, body.key, title.key), uncertain: false };
+      if (title.key !== body.key) return { key: title.key, warning: lotSides(title.key, body.key, title.key), uncertain: true };
+    }
+    var only = title || body;
+    if (!only) return null;
+    if (only.weak) return { key: only.key, warning: "子號沒有讀到，請核對，不要直接當成 0000。", uncertain: true };
+    return { key: only.key, warning: "", uncertain: false };
+  }
+
   function applyShareAndArea(parcel, area, share) {
     if (area != null) parcel.areaM2 = area;
     if (share) {
@@ -734,24 +996,31 @@
     return parcel;
   }
 
-  function landRecord(raw) {
+  function landRecord(raw, index) {
     var clipped = clipMarkSection(raw, "land");
     var body = compact(clipped);
     var matter = body.search(/其他登記事項/);
     var mainBody = matter > 0 ? body.slice(0, matter) : body;
+    var head = headerText(raw).replace(/[oO○〇]/g, "0");
+    var chosen = chooseLot(lotMatches(head), lotMatches(mainBody.replace(/[oO○〇]/g, "0")));
     var area = areaIn(mainBody);
     var share = ownershipShare(raw);
     if (!share) share = shareIn(mainBody);
     var title = parseTitleParcel(raw);
-    if (title && title.lotKey) {
-      applyShareAndArea(title, area, share);
-      return { parcels: [title], building: null, clipped: clipped, district: title.district };
+    var parcel = title && (title.lotKey || title.main) ? title : null;
+    if (!parcel) {
+      var holdings = parseHoldings(mainBody, null);
+      parcel = holdings.parcels[0] || null;
     }
-    var holdings = parseHoldings(mainBody, null);
-    holdings.building = null;
-    holdings.clipped = clipped;
-    if (holdings.parcels.length === 1) applyShareAndArea(holdings.parcels[0], holdings.parcels[0].areaM2 != null ? holdings.parcels[0].areaM2 : area, share);
-    return holdings;
+    if (!parcel) return { parcels: [], building: null, clipped: clipped, district: null };
+    if (chosen && chosen.key) parcel.lotKey = chosen.key;
+    if (chosen && chosen.warning) {
+      parcel.lotWarning = chosen.warning;
+      parcel.lotUncertain = !!chosen.uncertain;
+    }
+    applyShareAndArea(parcel, area != null ? area : parcel.areaM2, share);
+    if (index) applySnap(parcel, index);
+    return { parcels: [parcel], building: null, clipped: clipped, district: parcel.district };
   }
 
   function distinctZones(parcels) {
@@ -794,6 +1063,7 @@
     sameBuilding: sameBuilding,
     parseHoldings: parseHoldings,
     landRecord: landRecord,
+    snapSection: snapSection,
     buildingRecord: buildingRecord,
     mergeHoldings: mergeHoldings,
     sumPing: sumPing,
