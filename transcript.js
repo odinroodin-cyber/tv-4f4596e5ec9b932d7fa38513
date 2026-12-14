@@ -217,11 +217,8 @@
   }
 
   function parseAddress(text) {
-    var chunk = fieldAfter(text, /建物門牌/, STOP) || fieldAfter(text, /門牌/, STOP);
-    if (!chunk) {
-      var m = text.match(/((?:臺北市|新北市|基隆市|桃園市|臺中市|臺南市|高雄市|新竹市|嘉義市)[^層數用途建材]{4,60}?[0-9]+號(?:[0-9]+樓)?)/);
-      return m ? m[1] : null;
-    }
+    var chunk = fieldAfter(text, /建物門牌/, STOP);
+    if (!chunk) return null;
     chunk = chunk.replace(/[;；].*$/, "");
     var m2 = chunk.match(/((?:[^，,。]{2,60}?)(?:[0-9]+(?:之[0-9]+)?號)(?:之[0-9]+)?(?:[0-9一二三四五六七八九十]+[樓層])?(?:之[0-9]+)?)/);
     return (m2 ? m2[1] : chunk).replace(/[:：]/g, "");

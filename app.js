@@ -455,6 +455,15 @@
     el("parse-no").textContent = (laneAlley + noRange) || "—";
     el("parse-floor").textContent = parsed.floor != null ? String(parsed.floor) + "樓" : "—";
 
+    if (window.ScanFlow && window.ScanFlow.isPending()) {
+      var counts = window.ScanFlow.counts();
+      setHtml("metrics", '<div class="callout warn"><strong>尚未完成：已讀 ' + counts.land + " 筆土地、" + counts.buildings + ' 筆建物。</strong> 這些謄本還沒帶入試算，下面先不顯示估價。請按「完成，帶入試算」。</div>');
+      setHtml("notes", "");
+      setHtml("comps", '<p class="muted">尚未完成，比較成交先不列出。</p>');
+      setHtml("trend-box", "");
+      return;
+    }
+
     var notes = el("notes");
     notes.innerHTML = "";
     var result = evaluate(parsed, ping, floorIn, age, typ, includeSpecial);
@@ -560,6 +569,7 @@
     el("typ").value = "不限";
     el("special").checked = false;
     render();
+    if (window.ZoningUI && window.ZoningUI.onAddressChanged) window.ZoningUI.onAddressChanged();
   }
 
   function bind() {
@@ -600,7 +610,9 @@
       if (opts.age != null && opts.age !== "") el("age").value = String(opts.age);
       if (opts.typ) el("typ").value = opts.typ;
       if (data) render();
+      if (window.ZoningUI && window.ZoningUI.onAddressChanged) window.ZoningUI.onAddressChanged();
     },
+    refresh: function () { if (data) render(); },
   };
 
 })();
